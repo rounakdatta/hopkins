@@ -10,7 +10,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { buildRuns } from "../server/runs";
 import { closeDueAt, deliveredAt, FOCUS_HOLD_MS, hopkinsWrote, ownSentAt, TYPED_SLACK_MS, typedAt, verdict, whoseMessages } from "../server/tab-closer";
-import type { RunView } from "../server/task-port";
+import { PaseoTaskPort, type RunView } from "../server/task-port";
 import type { Delivery, RunRecord, Task } from "../shared/model";
 import { focusedTask, runLine } from "../shared/runs";
 import { HOUR, MIN, Sim, type Step } from "./sim";
@@ -316,7 +316,8 @@ describe("retries and resumes", () => {
     // Runs still opens each of them: the last try, and the earlier ones under it.
     const row = buildRuns(sim.env.store, sim.env.config(), sim.now).runs.find((r) => r.id === id)!;
     expect(row.agentId).toBe(agents.at(-1)!.id);
-    expect(row.tries).toEqual(agents.slice(0, -1).map((a, i) => ({ agentId: a.id, n: i + 1 })));
+    expect(row.tries?.map((t) => t.agentId)).toEqual(agents.slice(0, -1).map((a) => a.id));
+    expect(row.tries?.[0]?.time).toMatch(/\d(am|pm)$/);
   });
 
   it("an earlier try you typed into stays, while the rest close", async () => {
@@ -457,6 +458,30 @@ describe("found in review", () => {
     expect(sim.timelineLoads).toBe(0);
   });
 
+  it("the same when only the daemon restarted (hopkins stayed up): runs seen before are not readable after", async () => {
+    const sim = new Sim({
+      config: on,
+      scripts: {
+        "fail then fix again": [
+          [{ work: 30_000, every: 10_000 }, { error: "Could not find the config file" }],
+          [{ work: 10 * MIN, every: MIN }, { report: "done", text: "Fixed." }],
+        ],
+      },
+    });
+    const id = sim.create("fail then fix again");
+    await sim.run(3 * MIN);
+    const before = sim.task(id);
+    sim.env.store.putTask({ ...before, runs: before.runs!.map((r, i) => (i === 0 ? { ...r, seenUserAt: undefined } : r)) });
+    sim.env.store.save();
+    sim.restartDaemon();
+    await sim.run(30_000, 5_000);
+    sim.reconnect();
+    await sim.run(2 * HOUR);
+    expect(sim.task(id).state).toBe("done");
+    expect(sim.agentsOf(id)[0]!.archived).toBe(true);
+    expect(sim.timelineLoads).toBe(0);
+  });
+
   it("a read that fails is tried again, not guessed", async () => {
     const T0 = Date.parse("2026-11-30T06:00:00Z");
     const task = { id: "t_r", agentId: "a1", runs: [{ agentId: "a1", startedAt: T0, how: "first", seenUserAt: T0 }] } as unknown as Task;
@@ -465,6 +490,111 @@ describe("found in review", () => {
     expect(await whoseMessages(task, task.runs![0]!, view, failing, true)).toBe("retry");
     // Not readable (not loaded): the times decide, with no read at all.
     expect(await whoseMessages(task, task.runs![0]!, view, failing, false)).toBeNull();
+  });
+});
+
+describe("reading a run's messages (round 2)", () => {
+  /** A fake Paseo timeline of `rows` rows (one every second), user messages at the given rows, paged as Paseo does. */
+  function fakePort(rows: number, users: Record<number, { id: string; text: string }>, start = Date.parse("2026-11-30T06:00:00Z")) {
+    const calls: unknown[] = [];
+    const entry = (seq: number) => ({ item: users[seq] ? { type: "user_message", text: users[seq]!.text, messageId: users[seq]!.id } : { type: "tool_call" }, timestamp: new Date(start + seq * 1_000).toISOString(), seqStart: seq, seqEnd: seq });
+    const refetch = async (o: { direction: string; limit: number; cursor?: { seq: number } }) => {
+      calls.push(o);
+      const end = o.direction === "tail" ? rows : o.cursor!.seq;
+      const from = Math.max(0, end - o.limit);
+      const entries = Array.from({ length: end - from }, (_, i) => entry(from + i));
+      return { entries, startCursor: entries.length ? { epoch: "e1", seq: from } : null, hasOlder: from > 0 };
+    };
+    const list = async (o: { filter: { labels: Record<string, string> } }) => ({
+      entries: [
+        { agent: { status: "running", labels: { "paseo.parent-agent-id": o.filter.labels["paseo.parent-agent-id"] } } },
+        { agent: { status: "idle", labels: { "paseo.parent-agent-id": o.filter.labels["paseo.parent-agent-id"] } } },
+        { agent: { status: "running", labels: { "paseo.parent-agent-id": "someone-else" } } },
+      ],
+    });
+    const api = { agents: { ref: () => ({ timeline: { refetch } }), list } };
+    return { port: new PaseoTaskPort({ api } as never), calls, at: (seq: number) => start + seq * 1_000 };
+  }
+
+  it("pages back through Paseo's timeline to the last check, and no further", async () => {
+    const { port, calls, at } = fakePort(1_000, { 450: { id: "u-1", text: "fix it too" } });
+    const read = await port.userMessages("a1", at(400));
+    expect(read.complete).toBe(true);
+    expect(read.messages).toEqual([{ id: "u-1", text: "fix it too", at: at(450) }]);
+    // tail (800–999), then before 800 (600–799), then before 600 (400–599): it reached the check.
+    expect(calls).toHaveLength(3);
+    expect(calls[1]).toMatchObject({ direction: "before", cursor: { seq: 800 } });
+  });
+
+  it("says when it could not reach back (a very long run), and stops at the start", async () => {
+    const long = fakePort(6_000, {});
+    expect((await long.port.userMessages("a1", 0)).complete).toBe(false);
+    expect(long.calls).toHaveLength(25);
+    const short = fakePort(150, { 3: { id: "x", text: "hopkins started this conversation to do something" } });
+    const read = await short.port.userMessages("a1", 0);
+    expect(read).toMatchObject({ complete: true, messages: [{ id: "x" }] });
+    expect(short.calls).toHaveLength(1);
+  });
+
+  it("counts only its own children at work", async () => {
+    expect(await fakePort(1, {}).port.childrenAtWork("a1")).toBe(1);
+  });
+
+  it("an archived (closed) run is never read: that would load it", async () => {
+    const T0 = Date.parse("2026-11-30T06:00:00Z");
+    const task = { id: "t_a", agentId: "a1", runs: [{ agentId: "a1", startedAt: T0, how: "first", seenUserAt: T0 }] } as unknown as Task;
+    let reads = 0;
+    const port = { userMessages: async () => { reads += 1; return { messages: [], complete: true }; } } as never;
+    await whoseMessages(task, task.runs![0]!, { ...idleView(), archived: true, lastUserMessageAt: T0 + 30_000 }, port, true);
+    expect(reads).toBe(0);
+    await whoseMessages(task, task.runs![0]!, { ...idleView(), archived: false, lastUserMessageAt: T0 + 30_000 }, port, true);
+    expect(reads).toBe(1);
+  });
+
+  it("an incomplete read still moves the check on (the times judged it), so the next look does not read it all again", async () => {
+    const T0 = Date.parse("2026-11-30T06:00:00Z");
+    const task = { id: "t_r", agentId: "a1", runs: [{ agentId: "a1", startedAt: T0, how: "first", sentAt: T0 + HOUR }] } as unknown as Task;
+    const view = { ...idleView(), lastUserMessageAt: T0 + HOUR + 20_000 };
+    const incomplete = { userMessages: async () => ({ messages: [], complete: false }) } as never;
+    expect(await whoseMessages(task, task.runs![0]!, view, incomplete, true)).toEqual({ seenUserAt: T0 + HOUR + 20_000 });
+  });
+
+  it("a message typed seconds after one of hopkins's, many pages back, is found by reading (the times would miss it)", async () => {
+    const sim = new Sim({
+      config: on,
+      pageRows: 20,
+      scripts: { "rebuild the index": [[{ work: 2 * MIN, every: MIN }, { die: true }, { work: 20 * MIN, every: 2_000 }, { report: "done", text: "Rebuilt." }]] },
+    });
+    const id = sim.create("rebuild the index");
+    // It dies at 3 minutes; hopkins picks it up again a minute later with its own message ...
+    const end = sim.now + 10 * MIN;
+    while ((sim.agentsOf(id)[0]?.told.length ?? 0) < 2 && sim.now < end) await sim.run(5_000, 5_000);
+    const agent = sim.agentsOf(id)[0]!;
+    expect(agent.told).toHaveLength(2);
+    // ... and the user adds a word seconds later, while it works on (many rows follow).
+    sim.userTypes(agent.id, "use the new schema");
+    const own = sim.task(id).runs![0]!.sentAt!;
+    expect(agent.lastUserMessageAt! - own).toBeLessThan(TYPED_SLACK_MS);
+    await sim.run(HOUR);
+    expect(sim.task(id).state).toBe("done");
+    expect(sim.reads).toBeGreaterThan(0);
+    expect(sim.task(id).runs![0]).toMatchObject({ kept: "yours" });
+    expect(agent.archived).toBe(false);
+  });
+
+  it("reads that keep failing give way to the times after a few minutes, rather than holding the tab for ever", async () => {
+    const sim = new Sim({ config: on, scripts: { "nudged then done": [[{ work: 5 * MIN, every: MIN }, { say: "I think that's it." }, { report: "done", text: "Done." }]] } });
+    sim.port.userMessages = async () => {
+      throw new Error("timed out reading a run's messages");
+    };
+    const id = sim.create("nudged then done");
+    const doneAt = await untilDone(sim, id, 30 * MIN);
+    let closedAt = 0;
+    await sim.run(30 * MIN, 15_000, () => {
+      if (!closedAt && sim.agentsOf(id)[0]!.archived) closedAt = sim.now;
+    });
+    expect(closedAt).toBeGreaterThan(0);
+    expect(closedAt - doneAt).toBeGreaterThanOrEqual(GRACE + 4 * MIN);
   });
 });
 

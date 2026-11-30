@@ -103,7 +103,8 @@ export async function whoseMessages(task: Task, run: RunRecord, view: RunView | 
   if (run.typedAt || last === null || last <= (run.seenUserAt ?? 0)) return null;
   // Back to the last look, or to its brief (a run never looked at: every message it got).
   const since = run.seenUserAt ?? run.startedAt - 60_000;
-  if (readable && port?.userMessages) {
+  // An archived run is not read (that would load it): it is closed already.
+  if (readable && !view!.archived && port?.userMessages) {
     let read: RunMessages;
     try {
       read = await port.userMessages(run.agentId, since);
@@ -114,6 +115,10 @@ export async function whoseMessages(task: Task, run: RunRecord, view: RunView | 
       const theirs = read.messages.filter((m) => (m.at === null || m.at >= since - 5_000) && !hopkinsWrote(m));
       return theirs.length > 0 ? { typedAt: Math.max(...theirs.map((m) => m.at ?? last)), seenUserAt: last } : { seenUserAt: last };
     }
+    // It could not reach back that far: the times judge what it could not see, and the mark moves
+    // on (or every look would read the same 25 pages again).
+    const typed = typedAt(task, run, view);
+    return typed !== null ? { typedAt: typed, seenUserAt: last } : { seenUserAt: last };
   }
   const typed = typedAt(task, run, view);
   return typed !== null ? { typedAt: typed, seenUserAt: last } : null;
@@ -171,6 +176,9 @@ export function verdict(task: Task, run: RunRecord, view: RunView | null, thread
   return { kind: "close", why: run.agentId === task.agentId ? "done" : "superseded" };
 }
 
+/** Reads of a run's messages that may fail in a row (a minute apart) before the times decide instead. */
+const MAX_FAILED_READS = 5;
+
 /** A run that is at work (or waits on a permission) after its task is done is looked at again this often, not every tick. */
 const LOOK_AGAIN_MS = 60_000;
 
@@ -178,6 +186,8 @@ export class TabCloser {
   /** The last time an app reported one of a task's runs in view, by task. */
   private readonly focus = new Map<string, number>();
   private readonly lastLook = new Map<string, number>();
+  /** Reads of a run's messages that failed in a row: after a few, the times decide rather than waiting forever. */
+  private readonly failedReads = new Map<string, number>();
   private readonly startedAt: number;
   private passing: Promise<void> | null = null;
 
@@ -262,8 +272,13 @@ export class TabCloser {
     const before = this.store.getTask(taskId);
     const known = before?.runs?.find((r) => r.agentId === agentId);
     if (before && known && view) {
-      const found = await whoseMessages(before, known, view, port, this.wasAtWork(agentId) || atWork(view));
-      if (found === "retry") return "wait";
+      const readable = (this.failedReads.get(agentId) ?? 0) < MAX_FAILED_READS && (this.wasAtWork(agentId) || atWork(view));
+      const found = await whoseMessages(before, known, view, port, readable);
+      if (found === "retry") {
+        this.failedReads.set(agentId, (this.failedReads.get(agentId) ?? 0) + 1);
+        return "wait";
+      }
+      this.failedReads.delete(agentId);
       if (found) this.record(before, agentId, found);
     }
     // Looked at again after the waits: the task may have changed meanwhile (run again, kept open).
