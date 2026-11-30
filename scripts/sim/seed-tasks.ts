@@ -107,6 +107,8 @@ if (process.env.SEED_SET === "tabs") {
     ["Render the Tower of HN trailer", { instructions: `Render it.\n${fake([{ work: "60h", every: "10m" }, { report: "done", text: "ok" }])}` }],
     ["Draft the newsletter", { instructions: `Draft it.\n${fake([{ work: "90m", every: "5m" }, { report: "done", text: "Drafted; it is in Nextcloud." }])}` }],
     ["Check last night's backups", { keepOpen: true, instructions: `Check.\n${fake([{ work: "10m", every: "2m" }, { report: "done", text: "All 4 backups ran; the newest is from 3:02am." }])}` }],
+    // Works for 2.5 real minutes: time to open its tab before it is done (SEED_ONLY="long report").
+    ["Read the long report", { instructions: `Read it.\n${fake([{ work: "150m", every: "10m" }, { report: "done", text: "Read all 40 pages; the summary is in Nextcloud." }])}` }],
   );
 }
 
