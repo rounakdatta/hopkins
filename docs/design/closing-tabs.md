@@ -46,3 +46,4 @@ Runs done before closing began are never closed by it (`closeRunsSince`, set on 
 - No "close" button in Runs: the tab's own close does it.
 - A message the user typed within two minutes of one of hopkins's, into a run whose messages hopkins cannot read (it never saw the run at work, or more than 5,000 rows came after the message), is not seen. The run would close; it is still one tap away in Runs and History, and a message brings its tab back.
 - Paseo 0.18.1's quick Search palette covers open tabs and workspaces; a closed run is found in History (its search box), marked Archived.
+- "Seen at work" is cleared when hopkins connects. Paseo's client reconnects by itself without telling hopkins, so a daemon that restarted while hopkins kept running would leave it stale (a read could then load one run). hopkins normally restarts with the daemon.
