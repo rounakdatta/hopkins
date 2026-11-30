@@ -147,3 +147,12 @@ function stateLine(run: Run): { text: string | null; tone: "muted" | "warning" }
 export function runAsks(run: Run): boolean {
   return run.state === "needs-you" && !run.unreported && (!run.liveState || run.liveState === "working");
 }
+
+/** The task whose run the app's focused composer belongs to (a run carries its task id in Paseo's metadata), or null. */
+export function focusedTask(composers: readonly { context?: string; agent?: { metadata?: Readonly<Record<string, unknown>> } }[]): string | null {
+  for (const c of composers) {
+    const id = c.context === "agent" ? c.agent?.metadata?.["hopkins.task"] : undefined;
+    if (typeof id === "string" && /^t_[a-z0-9]{1,40}$/i.test(id)) return id;
+  }
+  return null;
+}

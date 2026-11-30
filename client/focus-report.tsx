@@ -5,54 +5,40 @@
 // row; renders nothing. An app without the composer API (or one that refuses it here) reports
 // nothing, and the row is unaffected.
 
-import { Component, useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef } from "react";
 import { useComposers, useRpc } from "@getpaseo/plugin/client";
 import { runFocusRpc } from "../shared/rpc";
+import { focusedTask } from "../shared/runs";
 
-const TASK_KEY = "hopkins.task";
 /** While a run stays in view, it is told again this often (the server holds the tab for two minutes after the last). */
 const EVERY_MS = 30_000;
 
-/** The task whose run the focused composer belongs to, if it is one of hopkins's runs. */
-export function focusedTask(composers: readonly { context?: string; agent?: { metadata?: Readonly<Record<string, unknown>> } }[]): string | null {
-  for (const c of composers) {
-    const id = c.context === "agent" ? c.agent?.metadata?.[TASK_KEY] : undefined;
-    if (typeof id === "string" && /^t_[a-z0-9]{1,40}$/i.test(id)) return id;
+/**
+ * The focused composer's task. useComposers throws where the app gives this component no composer
+ * source; whether it does is fixed for the life of the mount, so the hooks inside run in the same
+ * order on every render either way.
+ */
+function useFocusedTask(): string | null {
+  if (typeof useComposers !== "function") return null;
+  try {
+    return focusedTask(useComposers({ focused: true }) ?? []);
+  } catch {
+    return null;
   }
-  return null;
 }
 
-function Report() {
-  const task = focusedTask(useComposers({ focused: true }));
+/** Renders nothing; reports the focused run's task when it changes, and every 30 seconds while it stays. */
+export function FocusReport() {
+  const task = useFocusedTask();
   const call = useRpc(runFocusRpc);
   const send = useRef(call);
   send.current = call;
   useEffect(() => {
     if (!task) return;
-    const tell = () => void send.current({ task }).catch(() => undefined);
+    const tell = () => void Promise.resolve(send.current?.({ task })).catch(() => undefined);
     tell();
     const timer = setInterval(tell, EVERY_MS);
     return () => clearInterval(timer);
   }, [task]);
   return null;
-}
-
-class Quietly extends Component<{ children: ReactNode }, { failed: boolean }> {
-  override state = { failed: false };
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-  override componentDidCatch() {}
-  override render() {
-    return this.state.failed ? null : this.props.children;
-  }
-}
-
-export function FocusReport() {
-  if (typeof useComposers !== "function") return null;
-  return (
-    <Quietly>
-      <Report />
-    </Quietly>
-  );
 }
