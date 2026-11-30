@@ -22,7 +22,7 @@ const HISTORY_LIMIT = 300; // messages kept to replay on session/load
 const SAFE_ID = /^[A-Za-z0-9._-]{1,120}$/;
 const FAKE_LINE = /^[ \t>*-]*FAKE[ \t]+(\{.*\})/m;
 const FAKE_LINES = /^[ \t>*-]*FAKE[ \t]+\{.*$/gm;
-const STEP_KINDS = ["work", "hang", "ask", "report", "say", "die", "error", "answer"];
+const STEP_KINDS = ["work", "hang", "ask", "report", "say", "die", "error", "answer", "failFirst"];
 const UNIT_SECONDS = { ms: 0.001, s: 1, m: 60, h: 3600, d: 86400 };
 
 fs.mkdirSync(STATE_DIR, { recursive: true });
@@ -102,6 +102,10 @@ function normalizeStep(step, n) {
       return { kind, text: String(step.say) };
     case "error":
       return { kind, message: String(step.error), code: Number.isInteger(step.code) ? step.code : -32603 };
+    case "failFirst":
+      // The first run to reach it (no marker file yet) makes the marker and reports failed; a later
+      // run (a retry: a new agent with the same brief) finds the marker and goes on.
+      return { kind, marker: String(step.failFirst), text: String(step.text ?? "It did not work this time."), retry: step.retry === undefined ? "in 1m" : String(step.retry) };
     default: // die, answer
       return { kind };
   }
@@ -337,6 +341,14 @@ class Session {
           this.completeStep();
           this.save();
           throw new RpcError(step.code, step.message);
+        case "failFirst":
+          if (!fs.existsSync(step.marker)) {
+            fs.mkdirSync(path.dirname(step.marker), { recursive: true });
+            fs.writeFileSync(step.marker, `failed once at ${new Date().toISOString()}\n`);
+            return this.endWith(`<hopkins-report status="failed" retry="${step.retry}">\n${step.text}\n</hopkins-report>`);
+          }
+          this.completeStep();
+          break;
         case "die":
           this.completeStep(); // a resume continues after it
           this.save();

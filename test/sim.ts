@@ -63,6 +63,8 @@ export class SimAgent {
   labels: Record<string, string> = {};
   /** Everything sent to it, in order (the first is the brief). */
   told: string[] = [];
+  /** The same with each message's id in Paseo (hopkins's carry "hopkins-…"; the brief's and the user's a random one). */
+  messages: { id: string | null; text: string }[] = [];
   messageIds = new Set<string>();
   turns = 0;
   waiters: Waiter[] = [];
@@ -244,6 +246,13 @@ export class Sim {
       this.peeks += 1;
       return view;
     },
+    userMessages: async (agentId) => {
+      const a = this.agents.get(agentId);
+      if (!a) throw new Error(`Agent not found: ${agentId}`);
+      // In Paseo this loads a run that is not loaded (its process starts): counted, so tests can say it never happens.
+      if (!a.loaded) this.timelineLoads += 1;
+      return a.messages.slice(-50).map((m) => ({ ...m }));
+    },
     send: async (agentId, text, messageId, interrupt) => {
       if (!this.connected) throw new Error("not connected");
       const a = this.agents.get(agentId);
@@ -265,12 +274,13 @@ export class Sim {
         else {
           // Steered into the turn at work: it reads it at its next step.
           a.told.push(text);
+          a.messages.push({ id: messageId, text });
           a.lastUserMessageAt = this.now;
           return;
         }
       }
       const crashed = a.lastTurn.ended === "mid-turn" && a.last.status === "error";
-      this.startTurn(a, text);
+      this.startTurn(a, text, messageId);
       if (crashed && this.sendFailsAfterCrash) throw new Error(`Agent ${agentId} has no pending run`);
     },
     stop: async (agentId) => {
@@ -304,13 +314,20 @@ export class Sim {
     commit: async () => null,
   };
 
-  private startTurn(a: SimAgent, prompt: string): void {
+  private startTurn(a: SimAgent, prompt: string, messageId: string | null = null, wake = false): void {
     a.inTurn = true;
     a.turnStartedAt = this.now;
     a.stored = "running";
     a.lastWrite = this.now;
     a.turns += 1;
     a.told.push(prompt);
+    // A run woken by its own background job got no message: Paseo records none.
+    if (wake) {
+      this.hookTurnStart(a);
+      this.step(a, 0);
+      return;
+    }
+    a.messages.push({ id: messageId ?? `paseo-${++this.seq}`, text: prompt });
     a.lastUserMessageAt = this.now;
     this.hookTurnStart(a);
     this.step(a, 0);
@@ -404,11 +421,15 @@ export class Sim {
     a.loaded = true;
     if (a.inTurn) {
       a.told.push(text);
+      a.messages.push({ id: `user-${++this.seq}`, text });
       a.lastUserMessageAt = this.now;
       return;
     }
-    this.startTurn(a, text);
+    this.startTurn(a, text, `user-${++this.seq}`);
   }
+
+  /** Timeline reads of a run that was not loaded (each would load it in Paseo). */
+  timelineLoads = 0;
 
   /** Times hopkins looked at a run's record (peek): each is a request to Paseo. */
   peeks = 0;
@@ -451,7 +472,7 @@ export class Sim {
         // A background job finishes: it wakes its run (an autonomous turn).
         if (!a.inTurn && a.background > 0 && this.now >= a.backgroundUntil) {
           a.background = 0;
-          this.startTurn(a, "(background job finished)");
+          this.startTurn(a, "(background job finished)", null, true);
         }
         for (const w of [...a.waiters]) {
           if (this.now >= w.deadline) {

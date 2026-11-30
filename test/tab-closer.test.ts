@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { buildRuns } from "../server/runs";
-import { closeDueAt, deliveredAt, FOCUS_HOLD_MS, ownSentAt, TYPED_SLACK_MS, typedAt, verdict } from "../server/tab-closer";
+import { closeDueAt, deliveredAt, FOCUS_HOLD_MS, hopkinsWrote, ownSentAt, TYPED_SLACK_MS, typedAt, verdict } from "../server/tab-closer";
 import type { RunView } from "../server/task-port";
 import type { Delivery, RunRecord, Task } from "../shared/model";
 import { focusedTask, runLine } from "../shared/runs";
@@ -138,6 +138,19 @@ describe("what never closes", () => {
     expect(sim.task(id).state).toBe("done");
     expect(agent.told).toHaveLength(3); // the brief, yours, and hopkins's pick-up, last
     expect(agent.lastUserMessageAt).toBeGreaterThan(sim.task(id).runs![0]!.typedAt!);
+    expect(agent.archived).toBe(false);
+    expect(sim.task(id).runs![0]).toMatchObject({ kept: "yours" });
+  });
+
+  it("a run you typed into seconds after it started (too soon for the times to tell): its messages tell", async () => {
+    const sim = new Sim({ config: on, scripts: { "plan the trip": [[{ work: 20 * MIN, every: MIN }, { report: "done", text: "Planned." }]] } });
+    const id = sim.create("plan the trip");
+    await sim.run(75_000, 5_000); // it started at 1 minute
+    const agent = sim.agentsOf(id)[0]!;
+    sim.userTypes(agent.id, "and book the hotel near the station");
+    expect(agent.lastUserMessageAt! - sim.task(id).runs![0]!.startedAt).toBeLessThan(TYPED_SLACK_MS);
+    await sim.run(HOUR);
+    expect(sim.task(id).state).toBe("done");
     expect(agent.archived).toBe(false);
     expect(sim.task(id).runs![0]).toMatchObject({ kept: "yours" });
   });
@@ -345,6 +358,18 @@ describe("robust", () => {
     expect(sim.task(id).runs![0]).toMatchObject({ closed: "done" });
   });
 
+  it("never loads a run to read its messages: after a daemon restart, a done run closes from Paseo's record alone", async () => {
+    const sim = new Sim({ config: on, scripts: { "restart under it": [quick("Done.")] } });
+    const id = sim.create("restart under it");
+    expect(await untilDone(sim, id, 10 * MIN)).toBeGreaterThan(0);
+    sim.restartDaemon();
+    await sim.run(30_000, 5_000);
+    sim.reconnect();
+    await sim.run(10 * MIN);
+    expect(sim.agentsOf(id)[0]!.archived).toBe(true);
+    expect(sim.timelineLoads).toBe(0);
+  });
+
   it("the hopkins conversation is never a candidate", () => {
     const task = { id: "t_1", agentId: "thread-agent", runs: [{ agentId: "thread-agent", startedAt: 0, how: "first" }] } as unknown as Task;
     const view = { ...idleView(), labels: { "hopkins.role": "thread" } };
@@ -383,6 +408,14 @@ describe("the rules on their own", () => {
     expect(typedAt(task(), run, { lastUserMessageAt: T - 10 * MIN + 30_000 })).toBeNull();
     expect(typedAt(task(), run, { lastUserMessageAt: T - 10 * MIN + TYPED_SLACK_MS + 1 })).toBe(T - 10 * MIN + TYPED_SLACK_MS + 1);
     expect(typedAt(task(), { ...run, typedAt: T - 20 * MIN }, { lastUserMessageAt: null })).toBe(T - 20 * MIN);
+  });
+
+  it("which messages hopkins wrote", () => {
+    expect(hopkinsWrote({ id: "hopkins-resume-t_abc-1796018973122", text: "anything" })).toBe(true);
+    expect(hopkinsWrote({ id: "46c58bbb-7892", text: "hopkins started this conversation to do something the user asked for…" })).toBe(true);
+    expect(hopkinsWrote({ id: null, text: "hopkins: this run stopped at 11:38am before it finished (…). Pick up where you left off." })).toBe(true);
+    expect(hopkinsWrote({ id: "b9e2dd31-cb6d", text: "also add the photo from Sunday" })).toBe(false);
+    expect(hopkinsWrote({ id: null, text: "hopkins, why did you stop?" })).toBe(false);
   });
 
   it("what to do with each run", () => {

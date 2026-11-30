@@ -56,12 +56,43 @@ export function ownSentAt(task: Task, run: RunRecord): number {
   );
 }
 
-/** When the user typed into the run, as far as Paseo's record tells: a message well after hopkins's own last one. */
+/**
+ * When the user typed into the run, by the times alone: a message well after hopkins's own last
+ * one. Only for a run whose messages cannot be read (it is not loaded): a message of theirs right
+ * after one of hopkins's, or before a later one of hopkins's, does not show this way.
+ */
 export function typedAt(task: Task, run: RunRecord, view: Pick<RunView, "lastUserMessageAt"> | null): number | null {
   if (run.typedAt) return run.typedAt;
   const last = view?.lastUserMessageAt ?? null;
-  if (last === null) return null;
+  if (last === null || last <= (run.seenUserAt ?? 0)) return null;
   return last > ownSentAt(task, run) + TYPED_SLACK_MS ? last : null;
+}
+
+/**
+ * Whether hopkins wrote this message into the run: its own messages carry a "hopkins-…" message id
+ * (a pick-up, a nudge, an answer passed on), and their words start "hopkins: ", or with the brief's
+ * own first line. Ids can be lost when a run is read back from its transcript; the words are not.
+ */
+export function hopkinsWrote(message: { id: string | null; text: string }): boolean {
+  if (message.id?.startsWith("hopkins-")) return true;
+  return /^(hopkins: |hopkins started this conversation )/.test(message.text.trimStart());
+}
+
+/**
+ * Looks at the messages a run got since hopkins last looked: any it did not write itself makes the
+ * run the user's. Read only when Paseo shows a message newer than the last look, so the run was
+ * just loaded by that message: a run is never loaded for this (nothing starts). Paseo answering
+ * "closed", or a read that fails, leaves the times to decide. Returns what to record on the run,
+ * or null when there is nothing new.
+ */
+export async function whoseMessages(task: Task, run: RunRecord, view: RunView | null, port: TaskPort | null): Promise<Pick<RunRecord, "typedAt" | "seenUserAt"> | null> {
+  const last = view?.lastUserMessageAt ?? null;
+  if (run.typedAt || last === null || last <= (run.seenUserAt ?? 0)) return null;
+  const readable = view!.status !== "closed";
+  const messages = readable && port?.userMessages ? await port.userMessages(run.agentId).catch(() => null) : null;
+  if (messages) return messages.some((m) => !hopkinsWrote(m)) ? { typedAt: last, seenUserAt: last } : { seenUserAt: last };
+  const typed = typedAt(task, run, view);
+  return typed !== null ? { typedAt: typed, seenUserAt: last } : null;
 }
 
 /**
@@ -110,8 +141,8 @@ export function verdict(task: Task, run: RunRecord, view: RunView | null, thread
   if (view === null) return { kind: "keep", why: "gone" };
   if (run.agentId === threadAgentId || view.labels?.[THREAD_LABEL] !== "task" || view.labels?.[TASK_LABEL] !== task.id) return { kind: "keep", why: "not-hopkins" };
   if (view.archived) return { kind: "already" };
-  const typed = typedAt(task, run, view);
-  if (typed !== null) return { kind: "keep", why: "yours", typedAt: typed };
+  const typed = run.typedAt ?? typedAt(task, run, view);
+  if (typed) return { kind: "keep", why: "yours", typedAt: typed };
   if (atWork(view)) return { kind: "wait", why: view.permissions > 0 ? "a permission waits" : "it is at work" };
   return { kind: "close", why: run.agentId === task.agentId ? "done" : "superseded" };
 }
@@ -194,7 +225,14 @@ export class TabCloser {
       this.log.warn("could not look at a finished run", { task: taskId, agent: agentId.slice(0, 8), error: errorText(err) });
       return "error";
     }
-    // Looked at again after the wait: the task may have changed meanwhile (run again, kept open).
+    // Whose its latest messages are, read while it is still loaded (just finished): any of the user's makes it theirs.
+    const before = this.store.getTask(taskId);
+    const known = before?.runs?.find((r) => r.agentId === agentId);
+    if (before && known && view) {
+      const found = await whoseMessages(before, known, view, port).catch(() => null);
+      if (found) this.record(before, agentId, found);
+    }
+    // Looked at again after the waits: the task may have changed meanwhile (run again, kept open).
     const task = this.store.getTask(taskId);
     const run = task?.runs?.find((r) => r.agentId === agentId) ?? (task?.agentId === agentId ? { agentId, startedAt: task.startedAt ?? task.createdAt, how: "first" } : undefined);
     if (!task || !run || task.state !== "done" || task.keepOpen || this.config().closeDoneRunsAfterMs === null) return "wait";

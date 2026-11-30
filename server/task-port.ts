@@ -138,6 +138,17 @@ export class PaseoTaskPort implements TaskPort {
     return { ...viewOf(agent), lastEventAt: time(tail?.entries?.at(-1)?.timestamp) };
   }
 
+  /**
+   * The messages sent into a run, near the end of its conversation: their message ids and words.
+   * Reading a timeline loads a run that is not loaded, so this is only asked of a run that is.
+   */
+  async userMessages(agentId: string): Promise<{ id: string | null; text: string }[]> {
+    const page = (await withTimeout(this.api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 } as never), 20_000, "reading a run's messages")) as {
+      entries?: { item?: { type?: string; text?: string; messageId?: string; clientMessageId?: string } }[];
+    };
+    return (page.entries ?? []).filter((e) => e.item?.type === "user_message").map((e) => ({ id: e.item?.messageId ?? e.item?.clientMessageId ?? null, text: e.item?.text ?? "" }));
+  }
+
   /** What Paseo's record says about a run, without loading it: no timeline is read, so no process starts. */
   async peek(agentId: string): Promise<RunView | null> {
     const found = await withTimeout(this.api().agents.ref(agentId).refresh(), 15_000, "looking at a run");
