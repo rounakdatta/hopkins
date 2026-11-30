@@ -98,6 +98,7 @@ Paseo 0.16.1 daemon, 0.18.1 web app (the apps the user runs), fake agents (`SEED
 | A run in view as it finishes (desktop) | reports every 30 s; closed 2 min after the browser left, not a minute after its report |
 | Phone size, drawer closed, a run in view | reports every 30 s |
 | Four hopkins reloads | every run closed once (closed-runs.jsonl), the kept one never |
+| The final build, closing on from the start (a 3-minute grace in that run, to photograph the tabs first) | the same outcome; the calendar row in Runs lists "Earlier tries: 1:20pm", which opens the closed first try with its history |
 
 ### What was verified (Paseo 0.16.1, 17 Nov 2026)
 
