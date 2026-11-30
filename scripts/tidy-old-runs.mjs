@@ -32,7 +32,14 @@ const HOUR = 3_600_000;
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
 const batch = Number(args[args.indexOf("--batch") + 1]) || 5;
-const tz = "Asia/Kolkata";
+// Times in the plan are in hopkins's own zone (its settings), else the host's.
+const tz = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(HOME, ".paseo/plugin-settings/hopkins/hopkins.json"), "utf8")).values?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  }
+})();
 const local = (ms) => (ms ? new Date(ms).toLocaleString("en-GB", { timeZone: tz, dateStyle: "medium", timeStyle: "short" }) : "-");
 const paseo = (...a) => execFileSync("paseo", a, { encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
 
@@ -204,7 +211,7 @@ function applyBatch() {
     if (!rec || rec.archivedAt) { console.log(`skip ${run.slice(0, 8)} ${title}: closed or gone meanwhile`); continue; }
     if ((rec.lastUserMessageAt ?? "") !== lastUser) { console.log(`KEEP ${run.slice(0, 8)} ${title}: a new message reached it since the plan`); continue; }
     const live = JSON.parse(paseo("inspect", run, "--json"));
-    if (live.status === "running" || (live.pendingPermissions?.length ?? 0) > 0) { console.log(`KEEP ${run.slice(0, 8)} ${title}: at work now`); continue; }
+    if ((live.Status ?? live.status) === "running" || ((live.PendingPermissions ?? live.pendingPermissions)?.length ?? 0) > 0) { console.log(`KEEP ${run.slice(0, 8)} ${title}: at work now`); continue; }
     paseo("archive", run, "--json");
     const after = agentRecord(run);
     if (!after?.archivedAt) { console.log(`FAILED ${run.slice(0, 8)} ${title}: not archived`); continue; }
