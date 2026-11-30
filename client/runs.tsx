@@ -111,7 +111,7 @@ export function RunsList(props: { colors: Colors; phone: boolean; switcher: Reac
 
       {view.runs.length > 0 ? (
         <Text style={[type.small, { color: colors.foregroundMuted, paddingHorizontal: space.xs }]}>
-          {open ? "Each run is a conversation in Paseo too: its search finds it by the task's name." : "This app can't open a run from here; Paseo's search finds each one by its task's name."}
+          {open ? "Each run is a conversation in Paseo too: History finds it by its task's name. A done run's tab closes by itself; tap it here to open it again." : "This app can't open a run from here; Paseo's History finds each one by its task's name."}
         </Text>
       ) : null}
     </View>
@@ -142,38 +142,52 @@ function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => v
   const asks = runAsks(run);
   const open = props.open;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${run.title}: ${line.text && run.state !== "done" ? line.text : run.state === "needs-you" && run.unreported ? "stopped without saying how it went" : STATE_WORDS[run.state]}, ${run.when}. ${open ? "Open the run" : ""}`.trim()}
-      disabled={!open}
-      onPress={() => open?.(run.agentId)}
-      onHoverIn={() => setHover(true)}
-      onHoverOut={() => setHover(false)}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space.m,
-        paddingHorizontal: space.l,
-        paddingVertical: space.m,
-        minHeight: 52,
-        backgroundColor: hover && open ? colors.surface2 : "transparent",
-      }}
-    >
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text style={[type.title, { color: colors.foreground, fontWeight: asks ? "600" : "400" }]} numberOfLines={2}>
-          {run.title}
-        </Text>
-        {line.text ? (
-          <Text style={[type.meta, { color: line.tone === "warning" ? colors.statusWarning : colors.foregroundMuted }]} numberOfLines={asks ? 3 : 2}>
-            {line.text}
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${run.title}: ${line.text && run.state !== "done" ? line.text : run.state === "needs-you" && run.unreported ? "stopped without saying how it went" : STATE_WORDS[run.state]}, ${run.when}. ${open ? "Open the run" : ""}`.trim()}
+        disabled={!open}
+        onPress={() => open?.(run.agentId)}
+        onHoverIn={() => setHover(true)}
+        onHoverOut={() => setHover(false)}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space.m,
+          paddingHorizontal: space.l,
+          paddingVertical: space.m,
+          minHeight: 52,
+          backgroundColor: hover && open ? colors.surface2 : "transparent",
+        }}
+      >
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={[type.title, { color: colors.foreground, fontWeight: asks ? "600" : "400" }]} numberOfLines={2}>
+            {run.title}
           </Text>
-        ) : null}
-      </View>
-      <Text style={[type.small, tabular, { color: colors.foregroundMuted }]} numberOfLines={1}>
-        {run.state === "running" ? `since ${props.stamp.replace(/^today /, "")}` : props.stamp.replace(/^today /, "")}
-      </Text>
-      {open ? <Icon name="ChevronRight" size={16} color={colors.foregroundMuted} /> : null}
-    </Pressable>
+          {line.text ? (
+            <Text style={[type.meta, { color: line.tone === "warning" ? colors.statusWarning : colors.foregroundMuted }]} numberOfLines={asks ? 3 : 2}>
+              {line.text}
+            </Text>
+          ) : null}
+        </View>
+        <Text style={[type.small, tabular, { color: colors.foregroundMuted }]} numberOfLines={1}>
+          {run.state === "running" ? `since ${props.stamp.replace(/^today /, "")}` : props.stamp.replace(/^today /, "")}
+        </Text>
+        {open ? <Icon name="ChevronRight" size={16} color={colors.foregroundMuted} /> : null}
+      </Pressable>
+      {open && run.tries?.length ? (
+        // Earlier tries close with the last one; each still opens from here (beside the row's own
+        // button, not inside it, so a screen reader reaches each).
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.s, paddingHorizontal: space.l, paddingBottom: space.m, marginTop: -space.s }}>
+          <Text style={[type.small, { color: colors.foregroundMuted }]}>Earlier tries:</Text>
+          {run.tries.map((t) => (
+            <Pressable key={t.agentId} accessibilityRole="link" accessibilityLabel={`Open the earlier try of ${run.title} from ${t.time}`} onPress={() => open(t.agentId)} hitSlop={8}>
+              <Text style={[type.small, tabular, { color: colors.accent, textDecorationLine: "underline" }]}>{t.time.replace(/^today /, "")}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+    </View>
   );
 }
 

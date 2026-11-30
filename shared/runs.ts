@@ -45,6 +45,10 @@ export const RunSchema = z.object({
   /** The run's own report, shortened: the question it asks, or how it went. Shown as data. */
   report: z.string().nullable(),
   scope: ScopeSchema,
+  /** You typed into it, so it is yours: its tab stays open when it is done. */
+  yours: z.boolean().optional(),
+  /** Its task's earlier tries (retries, fresh resumes), oldest first: each opens from here once its tab is closed. */
+  tries: z.array(z.object({ agentId: z.string(), time: z.string() })).optional(),
   /** While it works or waits: how it is doing, in one line ("3h 12m · last activity 2 min ago"), and whether it is quiet or stalled. */
   live: z.string().nullable().optional(),
   liveState: z.string().nullable().optional(),
@@ -120,8 +124,14 @@ export function runsHeadline(groups: RunGroups): { title: string; detail: string
   return { title: "Nothing is running.", detail: null };
 }
 
-/** What the second line says: the question it asks, how it went, or since when it has been working. */
+/** What the second line says; a run you took over says so first (its tab stays open). */
 export function runLine(run: Run): { text: string | null; tone: "muted" | "warning" } {
+  const line = stateLine(run);
+  return run.yours ? { ...line, text: line.text ? `You took it over · ${line.text}` : "You took it over: its tab stays open." } : line;
+}
+
+/** The question it asks, how it went, or since when it has been working. */
+function stateLine(run: Run): { text: string | null; tone: "muted" | "warning" } {
   // A pause or a permission says what it waits for (its line: "Paused at …"); a sign-in or a missing
   // prerequisite says the exact step, which its report holds.
   if (run.state === "needs-you") return { text: run.live && (run.liveState === "paused" || run.liveState === "permission") ? run.live : run.unreported ? "It stopped without saying how it went." : run.report, tone: "muted" };
@@ -138,4 +148,13 @@ export function runLine(run: Run): { text: string | null; tone: "muted" | "warni
 /** Bold is for a question waiting on them; a pause, a sign-in or a permission says so in its line. */
 export function runAsks(run: Run): boolean {
   return run.state === "needs-you" && !run.unreported && (!run.liveState || run.liveState === "working");
+}
+
+/** The task whose run the app's focused composer belongs to (a run carries its task id in Paseo's metadata), or null. */
+export function focusedTask(composers: readonly { context?: string; agent?: { metadata?: Readonly<Record<string, unknown>> } }[]): string | null {
+  for (const c of composers) {
+    const id = c.context === "agent" ? c.agent?.metadata?.["hopkins.task"] : undefined;
+    if (typeof id === "string" && /^t_[a-z0-9]{1,40}$/i.test(id)) return id;
+  }
+  return null;
 }

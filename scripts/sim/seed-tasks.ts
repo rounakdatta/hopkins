@@ -89,6 +89,29 @@ if (process.env.SEED_SET === "states") {
   );
 }
 
+// SEED_SET=tabs: runs that end every way, for closing done runs' tabs (0.5.1): the done ones close
+// after the grace, everything else stays. "Draft the newsletter" is the one to type into (it works
+// for a minute of real time).
+if (process.env.SEED_SET === "tabs") {
+  const marker = path.join(work, "calendar-failed-once");
+  fs.rmSync(marker, { force: true });
+  plan.splice(
+    0,
+    plan.length,
+    ["Tidy the downloads folder", { weight: "light", instructions: `Tidy.\n${fake([{ work: "10m", every: "2m" }, { report: "done", text: "Moved 214 files into 9 folders; nothing deleted." }])}` }],
+    ["Renew the car insurance", { instructions: `Renew it.\n${fake([{ work: "10m", every: "2m" }, { say: "I think that's it." }, { report: "done", text: "Renewed till Nov 2027; the PDF is in Nextcloud." }])}` }],
+    ["Sync the calendar", { instructions: `Sync.\n${fake([{ work: "5m", every: "1m" }, { failFirst: marker, text: "The calendar server said 'try later'.", retry: "in 1m" }, { work: "5m", every: "1m" }, { report: "done", text: "Synced 41 events." }])}` }],
+    ["Migrate the photo albums", { instructions: `Migrate.\n${fake([{ work: "10m", every: "2m" }, { die: true }, { work: "10m", every: "2m" }, { report: "done", text: "All 9 albums migrated." }])}` }],
+    ["Portfolio: merge the polaroids PR", { instructions: `Fix and ask before merging.\n${fake([{ work: "10m", every: "2m" }, { ask: "PR #46 is green and reviewed. Merge it now?" }, { answer: true }])}` }],
+    ["Book the Mysuru train tickets", { weight: "light", instructions: `Book.\n${fake([{ work: "10m", every: "2m" }, { report: "failed", text: "IRCTC's payment page timed out three times; nothing was charged.", retry: "no" }])}` }],
+    ["Render the Tower of HN trailer", { instructions: `Render it.\n${fake([{ work: "60h", every: "10m" }, { report: "done", text: "ok" }])}` }],
+    ["Draft the newsletter", { instructions: `Draft it.\n${fake([{ work: "90m", every: "5m" }, { report: "done", text: "Drafted; it is in Nextcloud." }])}` }],
+    ["Check last night's backups", { keepOpen: true, instructions: `Check.\n${fake([{ work: "10m", every: "2m" }, { report: "done", text: "All 4 backups ran; the newest is from 3:02am." }])}` }],
+    // Works for 2.5 real minutes: time to open its tab before it is done (SEED_ONLY="long report").
+    ["Read the long report", { instructions: `Read it.\n${fake([{ work: "150m", every: "10m" }, { report: "done", text: "Read all 40 pages; the summary is in Nextcloud." }])}` }],
+  );
+}
+
 // SEED_ONLY="words": only the tasks whose name has them (to add one scenario to a running test).
 const only = process.env.SEED_ONLY?.toLowerCase();
 for (const [text, input] of plan.filter(([t]) => !only || t.toLowerCase().includes(only))) {

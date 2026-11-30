@@ -23,6 +23,8 @@ npm run check   # tsc + vitest
 
 | `supervisor` | Long runs on a simulated Paseo (`test/sim.ts`): scripted agents that work for hours, hang, ask, stop without a report, die, lose the daemon, hit a usage limit or an expired sign-in, on a clock that runs as fast as the test likes. It proves a ten-hour run is never failed; quiet, stalled (told once) and back; one run per task; a dead run picked up in its own conversation, once per death, with backoff and a clear failure after five; a usage limit waited out to its reset; a sign-in told at once and carried on once fixed; answers passed into the run; heavy runs capped; prerequisites told once per outage; pause, stop, nudge |
 
+| `tab-closer` | Closing done runs' tabs on the simulated Paseo: a done run closes after its report reached the user plus the grace, and not before (quiet hours hold it); needs-you, failed and working runs stay; a run the user typed into is theirs for good (even typed seconds after it started, or before a later message of hopkins's), while one hopkins nudged or passed an answer into still closes; a run in view is held for two minutes after; keepOpen and the off switch; Paseo labels, never names; a pending permission waits; earlier tries close as superseded (one the user typed into stays); a run picked up in place closes once; idempotent; restart-safe (no second close, a reopened run never closed again, a two-minute hold after a start); no run is ever loaded to read its messages |
+
 The delivery tests exercise `DeliveryQueue` through a `ThreadPort` interface. That port is the only part that touches Paseo, so it is what the end-to-end checks cover.
 
 ## End-to-end, on an isolated daemon
@@ -83,6 +85,20 @@ Verified on 26 Nov 2026 (Paseo 0.16.1 daemon, 0.17.4 web app, desktop and phone 
 | A question | Yes on the Today card (desktop), and typed words on the card (phone), each reached the run as the user's message |
 | Pause from a card | the run's turn ended; the card moved to Coming up as Paused, out of the badge |
 | hopkins restarted (plugin reinstalled) mid-runs | every run followed again; no run restarted |
+
+### Closing done runs' tabs, end to end (30 Nov 2026)
+
+Paseo 0.16.1 daemon, 0.18.1 web app (the apps the user runs), fake agents (`SEED_SET=tabs ./install-hopkins.sh`; `THREAD_MODEL=fakeagent/fake` gives hopkins a conversation the fake provider can host). Closing off first, then on with only a hopkins reload:
+
+| Check | Result |
+|---|---|
+| Nine runs: done, done after a nudge, done on the second try, done after dying, needs-you, failed, working, typed into 4 s after it started, keepOpen; plus a chat of the user's in the same workspace | 11 tabs before; two minutes after the reload, exactly the four done tasks' five tabs closed (the first calendar try as superseded); 6 tabs after, on desktop and in the phone's tab sheet |
+| The typed-into run | kept, logged "kept · yours", Runs: "You took it over · Drafted; …" |
+| A closed run | still in Runs; a tap opens it with its history and "This agent is archived · Unarchive"; History's search finds it, marked Archived |
+| A run in view as it finishes (desktop) | reports every 30 s; closed 2 min after the browser left, not a minute after its report |
+| Phone size, drawer closed, a run in view | reports every 30 s |
+| Four hopkins reloads | every run closed once (closed-runs.jsonl), the kept one never |
+| The final build, closing on from the start (a 3-minute grace in that run, to photograph the tabs first) | the same outcome; the calendar row in Runs lists "Earlier tries: 1:20pm", which opens the closed first try with its history |
 
 ### What was verified (Paseo 0.16.1, 17 Nov 2026)
 

@@ -46,6 +46,8 @@ export interface Config {
   digestMs: number;
   /** 0: never archive finished runs. */
   archiveRunsAfterMs: number;
+  /** Close a run's tab (archive it) this long after its done report reached the user; null: leave tabs open. */
+  closeDoneRunsAfterMs: number | null;
 }
 
 export function expandHome(p: string): string {
@@ -89,6 +91,7 @@ export function resolveConfig(values: HopkinsSettings, dataDir: string): Config 
     quiet: quietHours(values.quietFrom, values.quietUntil),
     digestMs: values.digestHours * 3_600_000,
     archiveRunsAfterMs: values.archiveRunsAfterDays * 86_400_000,
+    closeDoneRunsAfterMs: values.closeDoneRuns ? values.closeDoneRunsAfterSeconds * 1_000 : null,
   };
 }
 

@@ -58,6 +58,15 @@ export const settingsSchema = z.object({
   digestHours: z.number().int().min(0).max(24).default(2),
   /** Finished runs are archived in Paseo (never deleted) this many days after they finish; 0 to leave them. */
   archiveRunsAfterDays: z.number().int().min(0).max(365).default(14),
+  /**
+   * Close a run's tab once its work is done: this long after its report reached the hopkins
+   * conversation. Closing archives it in Paseo, as the tab's own close does: nothing is deleted, and
+   * Runs and Paseo's search still open it. A run that needs you, didn't work, or that you typed into
+   * stays open.
+   */
+  closeDoneRuns: z.boolean().default(true),
+  /** Seconds between a run's report reaching you and its tab closing (a tab you are looking at waits longer). */
+  closeDoneRunsAfterSeconds: z.number().int().min(0).max(86_400).default(60),
   /** Stop delivering (reminders still queue up and arrive when resumed). */
   paused: z.boolean().default(false),
   /** Notice open loops in conversations and suggest them (needs a model key). */
