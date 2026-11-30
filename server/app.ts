@@ -106,7 +106,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     log,
   );
   // A done task's runs close their tabs (archived: nothing is lost) once its report has reached the user.
-  const closer = new TabCloser(store, () => (link.connected ? taskPort : null), clock, getConfig, log);
+  const closer = new TabCloser(store, () => (link.connected ? taskPort : null), clock, getConfig, log, (agentId) => runner.wasAtWork(agentId));
   // How runs are watched: their own records, the host's room, and what a task needs before it starts.
   runner.signals = fileSignals;
   runner.host = hostProbe;

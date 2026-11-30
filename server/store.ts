@@ -387,13 +387,21 @@ export class Store {
     this.state.supervisor = { ...this.state.supervisor, digestAt: at };
   }
 
-  /** Since when done runs' tabs are closed: set once, the first time it is asked (so a reload keeps it). */
+  /** Since when done runs' tabs are closed: set the first time it is asked while closing is on (a reload keeps it). */
   closeRunsSince(now: number): number {
     const since = this.state.supervisor.closeRunsSince;
     if (since !== undefined) return since;
     this.state.supervisor = { ...this.state.supervisor, closeRunsSince: now };
     this.save();
     return now;
+  }
+
+  /** Closing was turned off: turned on again, it starts from then. */
+  clearCloseRunsSince(): void {
+    if (this.state.supervisor.closeRunsSince === undefined) return;
+    const { closeRunsSince: _, ...rest } = this.state.supervisor;
+    this.state.supervisor = rest;
+    this.save();
   }
 
   /** Appends one line to closed-runs.jsonl (private): every tab hopkins closed or chose to keep, and why. */

@@ -65,6 +65,8 @@ export class SimAgent {
   told: string[] = [];
   /** The same with each message's id in Paseo (hopkins's carry "hopkins-…"; the brief's and the user's a random one). */
   messages: { id: string | null; text: string }[] = [];
+  /** Its timeline: a row per message, per sign of work (a tool call) and per reply, oldest first. */
+  rows: { at: number; user?: { id: string | null; text: string } }[] = [];
   messageIds = new Set<string>();
   turns = 0;
   waiters: Waiter[] = [];
@@ -87,6 +89,9 @@ export interface SimOptions {
   scripts: Record<string, Step[][]>;
   /** How long a task's report takes to reach the hopkins conversation (Infinity: it never does). Default 5 s. */
   deliveryMs?: number;
+  /** Timeline rows per page, and pages read at most, when hopkins reads a run's messages (Paseo: 200 and 25). */
+  pageRows?: number;
+  maxPages?: number;
   cores?: number;
   load?: number;
   freeMemory?: number;
@@ -148,7 +153,7 @@ export class Sim {
     runner.sendSettleMs = 0;
     runner.host = { cores: () => this.options.cores ?? 6, load: () => this.load, freeMemoryPercent: () => this.freeMemory } satisfies HostProbe;
     runner.prereqs = { check: async (name: string) => ({ ok: this.ready.has(name), step: `${name} is not ready: fix it.` }) } satisfies Prereqs;
-    const closer = new TabCloser(this.env.store, () => (this.connected ? this.port : null), this.env.clock, this.env.config, silentLogger);
+    const closer = new TabCloser(this.env.store, () => (this.connected ? this.port : null), this.env.clock, this.env.config, silentLogger, (id) => runner.wasAtWork(id));
     return [tasks, runner, closer];
   }
 
@@ -246,13 +251,24 @@ export class Sim {
       this.peeks += 1;
       return view;
     },
-    userMessages: async (agentId) => {
+    userMessages: async (agentId, since) => {
       const a = this.agents.get(agentId);
       if (!a) throw new Error(`Agent not found: ${agentId}`);
       // In Paseo this loads a run that is not loaded (its process starts): counted, so tests can say it never happens.
       if (!a.loaded) this.timelineLoads += 1;
-      return a.messages.slice(-50).map((m) => ({ ...m }));
+      this.reads += 1;
+      // As Paseo's timeline: pages from the end, back to a row from before `since` or the start.
+      const size = this.options.pageRows ?? 200;
+      const messages: { id: string | null; text: string; at: number | null }[] = [];
+      for (let page = 0; page < (this.options.maxPages ?? 25); page++) {
+        const end = a.rows.length - page * size;
+        const rows = a.rows.slice(Math.max(0, end - size), Math.max(0, end));
+        for (const r of rows) if (r.user) messages.push({ ...r.user, at: r.at });
+        if (end - size <= 0 || rows.length === 0 || rows[0]!.at <= since) return { messages, complete: true };
+      }
+      return { messages, complete: false };
     },
+    childrenAtWork: async (agentId) => this.children.get(agentId) ?? 0,
     send: async (agentId, text, messageId, interrupt) => {
       if (!this.connected) throw new Error("not connected");
       const a = this.agents.get(agentId);
@@ -275,6 +291,7 @@ export class Sim {
           // Steered into the turn at work: it reads it at its next step.
           a.told.push(text);
           a.messages.push({ id: messageId, text });
+          a.rows.push({ at: this.now, user: { id: messageId, text } });
           a.lastUserMessageAt = this.now;
           return;
         }
@@ -327,13 +344,16 @@ export class Sim {
       this.step(a, 0);
       return;
     }
-    a.messages.push({ id: messageId ?? `paseo-${++this.seq}`, text: prompt });
+    const id = messageId ?? `paseo-${++this.seq}`;
+    a.messages.push({ id, text: prompt });
+    a.rows.push({ at: this.now, user: { id, text: prompt } });
     a.lastUserMessageAt = this.now;
     this.hookTurnStart(a);
     this.step(a, 0);
   }
 
   private endTurn(a: SimAgent, result: FinishResult, turn: LastTurn, canceled = false): void {
+    a.rows.push({ at: this.now });
     a.inTurn = false;
     a.turnStartedAt = null;
     a.stored = result.status === "error" ? "error" : "idle";
@@ -363,8 +383,10 @@ export class Sim {
         if ("work" in s) {
           if (s.phase) a.phase = s.phase;
           const every = s.every ?? 60_000;
-          // A sign of life at each `every` boundary crossed.
-          if (Math.floor((a.spent + use) / every) > Math.floor(a.spent / every) || use === total - a.spent) a.lastWrite = this.now;
+          // A sign of life (a tool call, a row in its timeline) at each `every` boundary crossed.
+          const ticks = Math.floor((a.spent + use) / every) - Math.floor(a.spent / every);
+          for (let i = 0; i < Math.min(ticks, 50); i++) a.rows.push({ at: this.now });
+          if (ticks > 0 || use === total - a.spent) a.lastWrite = this.now;
         }
         a.spent += use;
         left -= use;
@@ -420,8 +442,10 @@ export class Sim {
     a.archived = false;
     a.loaded = true;
     if (a.inTurn) {
+      const id = `user-${++this.seq}`;
       a.told.push(text);
-      a.messages.push({ id: `user-${++this.seq}`, text });
+      a.messages.push({ id, text });
+      a.rows.push({ at: this.now, user: { id, text } });
       a.lastUserMessageAt = this.now;
       return;
     }
@@ -430,6 +454,10 @@ export class Sim {
 
   /** Timeline reads of a run that was not loaded (each would load it in Paseo). */
   timelineLoads = 0;
+  /** Every read of a run's messages. */
+  reads = 0;
+  /** Child agents at work, by their parent run. */
+  readonly children = new Map<string, number>();
 
   /** Times hopkins looked at a run's record (peek): each is a request to Paseo. */
   peeks = 0;

@@ -34,8 +34,6 @@ export const FOCUS_HOLD_MS = 2 * 60_000;
 export const TYPED_SLACK_MS = 2 * 60_000;
 /** After hopkins starts, nothing is closed this long: the apps report what is in view first. */
 export const START_HOLD_MS = FOCUS_HOLD_MS;
-/** A report not delivered after this long (a conversation that cannot be reached) no longer holds the tab. */
-const UNDELIVERED_MAX_MS = 6 * 3_600_000;
 /** Tabs closed in one pass, at most: a backlog is worked off a few at a time. */
 const PER_PASS = 5;
 
@@ -68,31 +66,55 @@ export function typedAt(task: Task, run: RunRecord, view: Pick<RunView, "lastUse
   return last > ownSentAt(task, run) + TYPED_SLACK_MS ? last : null;
 }
 
+/** What Claude Code injects into a run itself (a background job's notice, a reminder) and a stop's marker: nobody typed these. */
+const INJECTED = /<(system-reminder|task-notification)>[\s\S]*?<\/\1>|\[Request interrupted[^\]]*\]/g;
+
 /**
- * Whether hopkins wrote this message into the run: its own messages carry a "hopkins-…" message id
- * (a pick-up, a nudge, an answer passed on), and their words start "hopkins: ", or with the first
- * line of a brief or of a reminder's check. Ids can be lost when a run is read back from its
- * transcript; the words are not.
+ * Whether hopkins wrote this message into the run, or nobody did. hopkins's own messages carry a
+ * "hopkins-…" id (a pick-up, a nudge, an answer passed on); the brief and a check's prompt are sent
+ * without one, and start with their own first line. A "hopkins: …" note counts by its words only
+ * when it has no id (read back from a transcript): typed in the app, it has a random one, and it is
+ * the user's. What Claude Code injects is set aside first; a message with nothing else is nobody's.
  */
 export function hopkinsWrote(message: { id: string | null; text: string }): boolean {
   if (message.id?.startsWith("hopkins-")) return true;
-  // Not typed by anyone either: a note Claude Code injects itself (a background job finished), or a stop's marker.
-  return /^(hopkins: |hopkins started this conversation |hopkins asked for this check\. |<task-notification>|<system-reminder>|\[Request interrupted)/.test(message.text.trimStart());
+  const words = message.text.replace(INJECTED, "").trim();
+  if (!words) return true;
+  if (/^(hopkins started this conversation |hopkins asked for this check\. )/.test(words)) return true;
+  return !message.id && /^hopkins: /.test(words);
+}
+
+/** What a run's messages say since a time: each message, and whether the read reached back that far. */
+export interface RunMessages {
+  messages: { id: string | null; text: string; at: number | null }[];
+  /** The pages reached a row at or before the time asked (or the start): nothing since then was missed. */
+  complete: boolean;
 }
 
 /**
  * Looks at the messages a run got since hopkins last looked: any it did not write itself makes the
- * run the user's. Read only when Paseo shows a message newer than the last look, so the run was
- * just loaded by that message: a run is never loaded for this (nothing starts). Paseo answering
- * "closed", or a read that fails, leaves the times to decide. Returns what to record on the run,
- * or null when there is nothing new.
+ * run the user's. Its conversation is read only when `readable` (at work now, or seen at work by
+ * this hopkins: reading a timeline loads a run that is not loaded, and its process starts), and
+ * only back to the last look. A read that could not reach that far, or a run not read, leaves it to
+ * the times. "retry": the read failed; ask again later rather than guess.
  */
-export async function whoseMessages(task: Task, run: RunRecord, view: RunView | null, port: TaskPort | null): Promise<Pick<RunRecord, "typedAt" | "seenUserAt"> | null> {
+export async function whoseMessages(task: Task, run: RunRecord, view: RunView | null, port: TaskPort | null, readable: boolean): Promise<Pick<RunRecord, "typedAt" | "seenUserAt"> | "retry" | null> {
   const last = view?.lastUserMessageAt ?? null;
   if (run.typedAt || last === null || last <= (run.seenUserAt ?? 0)) return null;
-  const readable = view!.status !== "closed";
-  const messages = readable && port?.userMessages ? await port.userMessages(run.agentId).catch(() => null) : null;
-  if (messages) return messages.some((m) => !hopkinsWrote(m)) ? { typedAt: last, seenUserAt: last } : { seenUserAt: last };
+  // Back to the last look, or to its brief (a run never looked at: every message it got).
+  const since = run.seenUserAt ?? run.startedAt - 60_000;
+  if (readable && port?.userMessages) {
+    let read: RunMessages;
+    try {
+      read = await port.userMessages(run.agentId, since);
+    } catch {
+      return "retry";
+    }
+    if (read.complete) {
+      const theirs = read.messages.filter((m) => (m.at === null || m.at >= since - 5_000) && !hopkinsWrote(m));
+      return theirs.length > 0 ? { typedAt: Math.max(...theirs.map((m) => m.at ?? last)), seenUserAt: last } : { seenUserAt: last };
+    }
+  }
   const typed = typedAt(task, run, view);
   return typed !== null ? { typedAt: typed, seenUserAt: last } : null;
 }
@@ -102,7 +124,7 @@ export async function whoseMessages(task: Task, run: RunRecord, view: RunView | 
  * was merged into during quiet hours). Null while it is still on its way. A task that told nothing
  * (one the user stopped themselves) counts from when it finished.
  */
-export function deliveredAt(task: Task, deliveries: readonly Delivery[], now: number): number | null {
+export function deliveredAt(task: Task, deliveries: readonly Delivery[]): number | null {
   const finished = task.finishedAt ?? task.updatedAt;
   const mine = deliveries.filter((d) => d.task?.id === task.id && d.task.state === "done" && d.createdAt >= finished - 5_000);
   if (mine.length === 0) return finished;
@@ -112,14 +134,14 @@ export function deliveredAt(task: Task, deliveries: readonly Delivery[], now: nu
     if (sentAt !== undefined) at = Math.max(at ?? 0, sentAt);
     else if (d.state === "failed") at = Math.max(at ?? 0, d.createdAt);
   }
-  if (at !== null) return at;
-  // Never delivered after hours (the conversation cannot be reached): the tab does not wait for it forever.
-  return now - finished >= UNDELIVERED_MAX_MS ? finished : null;
+  // Still on its way (quiet hours hold it, deliveries are paused, the conversation cannot be reached):
+  // the tab waits for it, however long that takes.
+  return at;
 }
 
 /** When the task's runs may be closed: the grace after its report reached the user, and after the last time one was in view. */
-export function closeDueAt(task: Task, deliveries: readonly Delivery[], focusAt: number | undefined, graceMs: number, now: number): number | null {
-  const told = deliveredAt(task, deliveries, now);
+export function closeDueAt(task: Task, deliveries: readonly Delivery[], focusAt: number | undefined, graceMs: number): number | null {
+  const told = deliveredAt(task, deliveries);
   if (told === null) return null;
   return Math.max(told + graceMs, focusAt === undefined ? 0 : focusAt + Math.max(FOCUS_HOLD_MS, graceMs));
 }
@@ -157,8 +179,6 @@ export class TabCloser {
   private readonly focus = new Map<string, number>();
   private readonly lastLook = new Map<string, number>();
   private readonly startedAt: number;
-  /** Tasks done before this are left alone (the one-time tidy is for them): set once, kept across reloads. */
-  readonly since: number;
   private passing: Promise<void> | null = null;
 
   constructor(
@@ -167,9 +187,10 @@ export class TabCloser {
     private readonly clock: Clock,
     private readonly config: () => Config,
     private readonly log: Logger,
+    /** Whether this hopkins saw the run at work (so it is loaded, and reading its messages starts nothing). */
+    private readonly wasAtWork: (agentId: string) => boolean = () => false,
   ) {
     this.startedAt = clock.now();
-    this.since = store.closeRunsSince(this.startedAt);
   }
 
   /** An app has this task's run in view (its composer is focused). */
@@ -195,8 +216,15 @@ export class TabCloser {
 
   private async pass(now: number): Promise<void> {
     const graceMs = this.config().closeDoneRunsAfterMs;
+    // Closing is off: when it is turned on again it starts from then, not with a wave of the tabs
+    // of everything done meanwhile (and runs done before this release are the one-time tidy's).
+    if (graceMs === null) {
+      this.store.clearCloseRunsSince();
+      return;
+    }
+    const since = this.store.closeRunsSince(now);
     const port = this.port();
-    if (graceMs === null || !port?.peek || !port.archive) return;
+    if (!port?.peek || !port.archive) return;
     if (now - this.startedAt < START_HOLD_MS) return;
     const deliveries = this.store.deliveries();
     let closed = 0;
@@ -204,10 +232,10 @@ export class TabCloser {
       if (closed >= PER_PASS) break;
       if (task.state !== "done" || task.kind === "check" || task.keepOpen) continue;
       // Runs done before this release are left to the one-time tidy: nobody is surprised by a wave of closing tabs.
-      if ((task.finishedAt ?? task.updatedAt) < this.since) continue;
+      if ((task.finishedAt ?? task.updatedAt) < since) continue;
       const runs = openRuns(task);
       if (runs.length === 0) continue;
-      const due = closeDueAt(task, deliveries, this.focus.get(task.id), graceMs, now);
+      const due = closeDueAt(task, deliveries, this.focus.get(task.id), graceMs);
       if (due === null || now < due) continue;
       for (const run of runs) {
         if (closed >= PER_PASS) break;
@@ -229,11 +257,13 @@ export class TabCloser {
       this.log.warn("could not look at a finished run", { task: taskId, agent: agentId.slice(0, 8), error: errorText(err) });
       return "error";
     }
-    // Whose its latest messages are, read while it is still loaded (just finished): any of the user's makes it theirs.
+    // Whose its latest messages are: any of the user's makes it theirs. Read only from a run this
+    // hopkins saw at work (it is loaded) or one at work now; a read that failed is tried again later.
     const before = this.store.getTask(taskId);
     const known = before?.runs?.find((r) => r.agentId === agentId);
     if (before && known && view) {
-      const found = await whoseMessages(before, known, view, port).catch(() => null);
+      const found = await whoseMessages(before, known, view, port, this.wasAtWork(agentId) || atWork(view));
+      if (found === "retry") return "wait";
       if (found) this.record(before, agentId, found);
     }
     // Looked at again after the waits: the task may have changed meanwhile (run again, kept open).
@@ -246,6 +276,14 @@ export class TabCloser {
     // Came into view while this pass waited on Paseo: not closed under them.
     const seen = this.focus.get(taskId);
     if (v.kind === "close" && seen !== undefined && now - seen < FOCUS_HOLD_MS) return "wait";
+    if (v.kind === "close") {
+      // One last look, just before: a message that arrived meanwhile (from an app, the CLI, another
+      // agent) or a turn it started is not cut short; nor is a child agent of its still at work
+      // (Paseo archives a run's children with it).
+      const now2 = await port.peek!(agentId).catch(() => undefined);
+      if (!now2 || now2.archived || atWork(now2) || now2.lastUserMessageAt !== (view?.lastUserMessageAt ?? null)) return "wait";
+      if (port.childrenAtWork && (await port.childrenAtWork(agentId).catch(() => 1)) > 0) return "wait";
+    }
     if (v.kind === "keep") {
       this.record(task, agentId, { kept: v.why, ...(v.typedAt ? { typedAt: v.typedAt } : {}) });
       this.log.info("kept a finished run's tab open", { task: task.id, agent: agentId.slice(0, 8), why: v.why });

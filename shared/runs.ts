@@ -47,6 +47,8 @@ export const RunSchema = z.object({
   scope: ScopeSchema,
   /** You typed into it, so it is yours: its tab stays open when it is done. */
   yours: z.boolean().optional(),
+  /** Its task's earlier tries (retries, fresh resumes), oldest first: each opens from here once its tab is closed. */
+  tries: z.array(z.object({ agentId: z.string(), n: z.number().int().min(1) })).optional(),
   /** While it works or waits: how it is doing, in one line ("3h 12m · last activity 2 min ago"), and whether it is quiet or stalled. */
   live: z.string().nullable().optional(),
   liveState: z.string().nullable().optional(),
