@@ -195,6 +195,23 @@ describe("what never closes", () => {
     expect(closedAt).toBeLessThanOrEqual(until + FOCUS_HOLD_MS + 75_000);
   });
 
+  it("a run that comes into view while hopkins is looking at it is not closed", async () => {
+    const sim = new Sim({ config: on, scripts: { "peek race": [quick("Done.")] } });
+    const id = sim.create("peek race");
+    expect(await untilDone(sim, id, 10 * MIN)).toBeGreaterThan(0);
+    // The app reports the run in view at the moment hopkins asks Paseo about it.
+    const peek = sim.port.peek!;
+    sim.port.peek = async (agentId) => {
+      sim.closer.noteFocus(id);
+      return peek(agentId);
+    };
+    await sim.run(3 * MIN, 5_000);
+    expect(sim.agentsOf(id)[0]!.archived).toBe(false);
+    sim.port.peek = peek;
+    await sim.run(5 * MIN, 5_000);
+    expect(sim.agentsOf(id)[0]!.archived).toBe(true);
+  });
+
   it("a task marked keepOpen, and nothing at all when closing is off", async () => {
     const sim = new Sim({ config: on, scripts: { "keep me": [quick("Kept.")], "plain one": [quick("Done.")] } });
     const kept = sim.create("keep me", { keepOpen: true });
