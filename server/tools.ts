@@ -77,6 +77,7 @@ action "create":
 - cwd: optional folder to work in; by default their personal (or work) folder.
 - by: optional deadline, when there is one ("before 5am on the 19th", the flight's departure): if it fails, hopkins tries again only before this, and runs it late after downtime only before this.
 - Runs may work for hours or days: hopkins watches them (no time limit), picks a run up again if it dies, waits out usage limits, and starts at most a few heavy runs at once. Optional, to help it: weight ("heavy" for builds, browsers, media, long test suites; "light" for a quick look); progress (a file the run keeps its phase in, e.g. "~/personal/x/progress.md"); repo and branch (a git folder whose commits count as progress); needs (what must be ready before it starts: "gpg", "net:https://…", "file:/path", or a check the host names); maxHours (only when the user wants a hard cap).
+- When the work is done and its report has reached them, the run's tab closes by itself (archived in Paseo: nothing is lost; Runs and search open it again). keepOpen: true keeps it open, when they want to look at the run afterwards.
 If it fails, hopkins decides from why whether and when to try again (at most 3 tries) and tells them.
 After it is saved, give them the one-line confirmation from the result, as is.
 action "list": scheduled, running and recent tasks with ids, how each run is doing, and outcomes.
@@ -302,6 +303,7 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
           branch: z.string().optional().describe("The branch to watch in repo."),
           needs: z.array(z.string()).optional().describe('What must be ready before it starts: "gpg", "net:https://…", "file:/path", or a check the host names.'),
           maxHours: z.number().positive().optional().describe("A hard cap, only when the user asks for one. No cap by default."),
+          keepOpen: z.boolean().optional().describe("Keep the run's tab open when the work is done (by default it closes; the run stays in Runs and search)."),
           asked: z.string().max(64).optional().describe('For answer: the asked="…" mark of the question being answered, from the message that showed it.'),
         }),
         async execute(input, { agent }) {

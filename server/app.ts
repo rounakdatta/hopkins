@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import type { TodayView } from "../shared/model";
-import { actRpc, answerRpc, backfillRpc, checkinWatch, dayRpc, daysRpc, recapsRpc, runsWatch, suggestionRpc, taskAnswerRpc, taskRpc, todayRpc, todayWatch } from "../shared/rpc";
+import { actRpc, answerRpc, backfillRpc, checkinWatch, dayRpc, daysRpc, recapsRpc, runFocusRpc, runsWatch, suggestionRpc, taskAnswerRpc, taskRpc, todayRpc, todayWatch } from "../shared/rpc";
 import type { RunsView } from "../shared/runs";
 import { card as checkinCard, CheckIns } from "./checkins";
 import { localDateOf, zonedToInstant } from "../shared/time";
@@ -24,6 +24,7 @@ import { Recaps } from "./recaps";
 import { Reminders, systemClock, type Clock } from "./reminders";
 import { Scheduler } from "./scheduler";
 import { PaseoTaskPort, TASK_LABEL } from "./task-port";
+import { TabCloser } from "./tab-closer";
 import { TaskRunner, Tasks } from "./tasks";
 import { fileSignals, hostProbe } from "./signals";
 import { HostPrereqs } from "./prereqs";
@@ -104,6 +105,8 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     getConfig,
     log,
   );
+  // A done task's runs close their tabs (archived: nothing is lost) once its report has reached the user.
+  const closer = new TabCloser(store, () => (link.connected ? taskPort : null), clock, getConfig, log);
   // How runs are watched: their own records, the host's room, and what a task needs before it starts.
   runner.signals = fileSignals;
   runner.host = hostProbe;
@@ -127,6 +130,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       conditions.tick(now);
       runner.tick(now);
       digest(now);
+      void closer.tick(now).catch((err) => log.warn("closing finished runs' tabs failed", { error: errorText(err) }));
     },
   });
 
@@ -519,6 +523,13 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     const result = backfill.start();
     notifyWatchers();
     return result.ok ? { ok: true, message: result.message } : { ok: false, message: result.error };
+  });
+
+  // What the app has in view: a run of this task is not closed under someone reading it.
+  server.handle(runFocusRpc, async (input, context) => {
+    link.adopt(context.paseo);
+    if (input.task) closer.noteFocus(input.task);
+    return { ok: true };
   });
 
   server.handle(runsWatch, async (_input, context) => {

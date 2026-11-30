@@ -90,3 +90,14 @@ export const runsWatch = defineSubscription({
   input: z.object({}),
   event: RunsViewSchema,
 });
+
+/**
+ * The app has one of a task's runs in view (its tab focused): that task's tabs are not closed while
+ * it is, nor for two minutes after. Sent when it changes and every 30 seconds while it stays. A run
+ * is named by its task id (from the run's own metadata in Paseo), never by a tab's name.
+ */
+export const runFocusRpc = defineRpc({
+  name: "hopkins.runs.focus",
+  input: z.object({ task: z.string().max(64).nullable() }),
+  output: z.object({ ok: z.boolean() }),
+});

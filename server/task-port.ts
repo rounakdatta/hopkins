@@ -132,24 +132,17 @@ export class PaseoTaskPort implements TaskPort {
     const found = await withTimeout(ref.refresh(), 15_000, "looking at a run");
     const agent = found?.agent as AgentSnapshot | undefined;
     if (!agent) return null;
-    const time = (s: string | null | undefined) => (s ? Date.parse(s) || null : null);
-    // Its newest timeline entry (a message, a tool call): a sign of life from any provider.
+    // Its newest timeline entry (a message, a tool call): a sign of life from any provider. Reading a
+    // timeline loads a run that is not loaded, so only runs at work (or just finished) are looked at this way.
     const tail = (await withTimeout(ref.timeline.refetch({ direction: "tail", limit: 1 } as never), 15_000, "reading a run's timeline").catch(() => null)) as { entries?: { timestamp?: string }[] } | null;
-    const lastEventAt = time(tail?.entries?.at(-1)?.timestamp);
-    return {
-      status: agent.status ?? "closed",
-      turnStartedAt: agent.activeTurn ? (time(agent.activeTurn.startedAt) ?? Date.now()) : null,
-      background: agent.backgroundWork?.count ?? 0,
-      permissions: agent.pendingPermissions?.length ?? 0,
-      lastError: agent.lastError ?? null,
-      updatedAt: time(agent.updatedAt),
-      lastUserMessageAt: time(agent.lastUserMessageAt),
-      provider: agent.provider ?? "",
-      cwd: agent.cwd ?? "",
-      sessionId: agent.persistence?.sessionId ?? null,
-      archived: Boolean(agent.archivedAt),
-      lastEventAt,
-    };
+    return { ...viewOf(agent), lastEventAt: time(tail?.entries?.at(-1)?.timestamp) };
+  }
+
+  /** What Paseo's record says about a run, without loading it: no timeline is read, so no process starts. */
+  async peek(agentId: string): Promise<RunView | null> {
+    const found = await withTimeout(this.api().agents.ref(agentId).refresh(), 15_000, "looking at a run");
+    const agent = found?.agent as AgentSnapshot | undefined;
+    return agent ? viewOf(agent) : null;
   }
 
   async send(agentId: string, text: string, messageId: string, interrupt = false): Promise<void> {
@@ -187,6 +180,25 @@ export class PaseoTaskPort implements TaskPort {
   }
 }
 
+const time = (s: string | null | undefined) => (s ? Date.parse(s) || null : null);
+
+function viewOf(agent: AgentSnapshot): RunView {
+  return {
+    status: agent.status ?? "closed",
+    turnStartedAt: agent.activeTurn ? (time(agent.activeTurn.startedAt) ?? Date.now()) : null,
+    background: agent.backgroundWork?.count ?? 0,
+    permissions: agent.pendingPermissions?.length ?? 0,
+    lastError: agent.lastError ?? null,
+    updatedAt: time(agent.updatedAt),
+    lastUserMessageAt: time(agent.lastUserMessageAt),
+    provider: agent.provider ?? "",
+    cwd: agent.cwd ?? "",
+    sessionId: agent.persistence?.sessionId ?? null,
+    archived: Boolean(agent.archivedAt),
+    labels: agent.labels ?? {},
+  };
+}
+
 /** What Paseo says about a run right now. */
 export interface RunView {
   /** Its lifecycle status. A run not loaded (after a restart) reports its stored one, which may still say running. */
@@ -207,6 +219,8 @@ export interface RunView {
   archived: boolean;
   /** When its newest timeline entry was made (any provider; none for a run not loaded). */
   lastEventAt?: number | null;
+  /** Its labels in Paseo: hopkins's runs carry hopkins.role "task" and hopkins.task, the task's id. */
+  labels?: Record<string, string>;
 }
 
 interface AgentSnapshot {
@@ -221,6 +235,7 @@ interface AgentSnapshot {
   cwd?: string;
   persistence?: { sessionId?: string } | null;
   archivedAt?: string | null;
+  labels?: Record<string, string> | null;
 }
 
 interface UsageList {

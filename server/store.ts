@@ -40,8 +40,11 @@ const StateSchema = z.looseObject({
   archive: z.array(ArchivedTaskSchema).default([]),
   /** Prerequisites found missing and not yet seen fixed (0.5). */
   outages: z.record(z.string(), OutageSchema).default({}).catch({}),
-  /** The supervisor's own marks (0.5): when the last digest went out. */
-  supervisor: z.object({ digestAt: z.number().optional() }).default({}).catch({}),
+  /**
+   * The supervisor's own marks (0.5): when the last digest went out; since when finished runs'
+   * tabs are closed (0.5.1: runs done before it are left to the one-time tidy, never closed by surprise).
+   */
+  supervisor: z.looseObject({ digestAt: z.number().optional(), closeRunsSince: z.number().optional() }).default({}).catch({}),
 });
 export type State = z.infer<typeof StateSchema>;
 
@@ -382,6 +385,25 @@ export class Store {
 
   setDigestAt(at: number): void {
     this.state.supervisor = { ...this.state.supervisor, digestAt: at };
+  }
+
+  /** Since when done runs' tabs are closed: set once, the first time it is asked (so a reload keeps it). */
+  closeRunsSince(now: number): number {
+    const since = this.state.supervisor.closeRunsSince;
+    if (since !== undefined) return since;
+    this.state.supervisor = { ...this.state.supervisor, closeRunsSince: now };
+    this.save();
+    return now;
+  }
+
+  /** Appends one line to closed-runs.jsonl (private): every tab hopkins closed or chose to keep, and why. */
+  logClose(entry: Record<string, unknown>): void {
+    try {
+      const file = path.join(this.dir, "closed-runs.jsonl");
+      fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    } catch (err) {
+      this.log.warn("could not write the closed-runs log", { error: errorText(err) });
+    }
   }
 
   removeTask(id: string): void {
