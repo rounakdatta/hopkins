@@ -19,6 +19,7 @@ import type { Config } from "./config";
 import type { FinishResult } from "./delivery";
 import { every } from "./paseo-pages";
 import type { PaseoApi, PaseoLink } from "./paseo-link";
+import type { RunMessages } from "./tab-closer";
 import type { TaskPort } from "./tasks";
 import { THREAD_LABEL, withTimeout } from "./thread-port";
 
@@ -139,14 +140,42 @@ export class PaseoTaskPort implements TaskPort {
   }
 
   /**
-   * The messages sent into a run, near the end of its conversation: their message ids and words.
+   * The messages sent into a run since a time: read from the end of its conversation, a page at a
+   * time, back to a row from before then (or its start). A long run's tool calls fill pages: up to
+   * 25 of 200 rows are read; past that the read says it did not reach back (`complete` false).
    * Reading a timeline loads a run that is not loaded, so this is only asked of a run that is.
    */
-  async userMessages(agentId: string): Promise<{ id: string | null; text: string }[]> {
-    const page = (await withTimeout(this.api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 } as never), 20_000, "reading a run's messages")) as {
-      entries?: { item?: { type?: string; text?: string; messageId?: string; clientMessageId?: string } }[];
-    };
-    return (page.entries ?? []).filter((e) => e.item?.type === "user_message").map((e) => ({ id: e.item?.messageId ?? e.item?.clientMessageId ?? null, text: e.item?.text ?? "" }));
+  async userMessages(agentId: string, since: number): Promise<RunMessages> {
+    const timeline = this.api().agents.ref(agentId).timeline;
+    const messages: RunMessages["messages"] = [];
+    let options: Record<string, unknown> = { direction: "tail", limit: 200 };
+    for (let page = 0; page < 25; page++) {
+      const got = (await withTimeout(timeline.refetch(options as never), 20_000, "reading a run's messages")) as {
+        entries?: { item?: { type?: string; text?: string; messageId?: string; clientMessageId?: string }; timestamp?: string }[];
+        startCursor?: { epoch: string; seq: number } | null;
+        hasOlder?: boolean;
+      };
+      const entries = got.entries ?? [];
+      for (const e of entries) {
+        if (e.item?.type !== "user_message") continue;
+        const at = e.timestamp ? Date.parse(e.timestamp) : NaN;
+        messages.push({ id: e.item.messageId ?? e.item.clientMessageId ?? null, text: e.item.text ?? "", at: Number.isFinite(at) ? at : null });
+      }
+      const oldest = entries[0]?.timestamp ? Date.parse(entries[0].timestamp) : NaN;
+      if (!got.hasOlder || !got.startCursor || entries.length === 0 || (Number.isFinite(oldest) && oldest <= since)) return { messages, complete: true };
+      options = { direction: "before", cursor: got.startCursor, limit: 200 };
+    }
+    return { messages, complete: false };
+  }
+
+  /** Its own child agents (made with Paseo's create_agent) at work now: archiving the run archives them too. */
+  async childrenAtWork(agentId: string): Promise<number> {
+    const listed = (await withTimeout(
+      this.api().agents.list({ includeBackground: true, filter: { includeBackground: true, labels: { "paseo.parent-agent-id": agentId } } } as never),
+      15_000,
+      "listing a run's child agents",
+    )) as { entries?: { agent?: { status?: string; labels?: Record<string, string> | null } }[] };
+    return (listed.entries ?? []).filter((e) => e.agent?.labels?.["paseo.parent-agent-id"] === agentId && e.agent?.status === "running").length;
   }
 
   /** What Paseo's record says about a run, without loading it: no timeline is read, so no process starts. */

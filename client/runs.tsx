@@ -168,6 +168,17 @@ function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => v
             {line.text}
           </Text>
         ) : null}
+        {open && run.tries?.length ? (
+          // Earlier tries close with the last one; each still opens from here.
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.s, paddingTop: 2 }}>
+            <Text style={[type.small, { color: colors.foregroundMuted }]}>Earlier tries:</Text>
+            {run.tries.map((t) => (
+              <Pressable key={t.agentId} accessibilityRole="link" accessibilityLabel={`Open try ${t.n} of ${run.title}`} onPress={() => open(t.agentId)} hitSlop={6}>
+                <Text style={[type.small, { color: colors.accent, textDecorationLine: "underline" }]}>{`try ${t.n}`}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
       </View>
       <Text style={[type.small, tabular, { color: colors.foregroundMuted }]} numberOfLines={1}>
         {run.state === "running" ? `since ${props.stamp.replace(/^today /, "")}` : props.stamp.replace(/^today /, "")}

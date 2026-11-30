@@ -26,7 +26,7 @@ import { providerNotice, readStop, RESET_MARGIN_MS } from "./stops";
 import { askedIdOf } from "./asked";
 import type { Store } from "./store";
 import type { RunView } from "./task-port";
-import { whoseMessages } from "./tab-closer";
+import { whoseMessages, type RunMessages } from "./tab-closer";
 
 /** The slice of Paseo a task needs, so the runner can be tested without a daemon. */
 export interface TaskPort {
@@ -41,8 +41,10 @@ export interface TaskPort {
   observe?(agentId: string): Promise<RunView | null>;
   /** The same from Paseo's record alone, without loading a run that is not loaded (nothing starts). */
   peek?(agentId: string): Promise<RunView | null>;
-  /** The messages sent into a run lately (ids and words); only for a run that is loaded. */
-  userMessages?(agentId: string): Promise<{ id: string | null; text: string }[]>;
+  /** The messages sent into a run since a time (ids, words, times), and whether the read reached back that far; only for a run that is loaded. */
+  userMessages?(agentId: string, since: number): Promise<RunMessages>;
+  /** How many of a run's own child agents (made with Paseo's create_agent) are at work: archiving a run archives them too. */
+  childrenAtWork?(agentId: string): Promise<number>;
   /** Sends words into the run as the user's own message. Steers a working turn rather than interrupting it, unless `interrupt`. */
   send?(agentId: string, text: string, messageId: string, interrupt?: boolean): Promise<void>;
   /** Ends the run's current turn and its background jobs; false when this connection cannot end a turn. */
@@ -486,6 +488,8 @@ export class TaskRunner {
   private readonly turnGen = new Map<string, number>();
   /** Runs being looked at now. */
   private readonly looking = new Set<string>();
+  /** Runs this hopkins saw at work (started, sent to, or found in a turn): loaded in Paseo. */
+  private readonly atWork = new Set<string>();
   private readonly lastLookAt = new Map<string, number>();
   private readonly lastCommitAt = new Map<string, number>();
   /** When a queued task last looked for an earlier run of its own still at work. */
@@ -899,6 +903,7 @@ export class TaskRunner {
         cfg,
         (agentId) => {
           created = true;
+          this.atWork.add(agentId);
           const current = this.store.getTask(id);
           // From here this new run is the task's: the run it replaces can no longer take it back (a start
           // that fails before this keeps that way open).
@@ -1354,7 +1359,7 @@ export class TaskRunner {
       return;
     }
     // They are talking to it in the run: it is their conversation, not hopkins's to nudge.
-    await this.noteTyped(task.agentId, view);
+    await this.noteTyped(task.agentId, view, true);
     const lastTyped = view?.lastUserMessageAt ?? null;
     const ours = Math.max(task.live?.sentAt ?? 0, task.startedAt ?? 0);
     if (lastTyped !== null && lastTyped > ours + 15_000 && now - lastTyped < PRESENT_MS) {
@@ -1673,7 +1678,8 @@ export class TaskRunner {
       if (task.state !== "done" && task.state !== "cancelled" && task.state !== "failed") continue;
       if (now - (task.finishedAt ?? task.updatedAt) < cfg.archiveRunsAfterMs) continue;
       for (const run of task.runs ?? []) {
-        if (run.archivedAt) continue;
+        // A run kept open (the user's, or not hopkins's) stays open: it is not hopkins's to archive.
+        if (run.archivedAt || run.kept || run.typedAt) continue;
         try {
           // Not one they have been talking to lately. Paseo's record is enough: reading a timeline
           // would load a run long since unloaded (and start its process) just to archive it.
@@ -1702,10 +1708,12 @@ export class TaskRunner {
     if (!port?.send) throw new Error("hopkins is not connected to Paseo yet");
     // A message of theirs since hopkins's own last one makes the run theirs: seen now, before this
     // send would hide it (Paseo keeps only the time of the latest message).
-    if (port.peek) await this.noteTyped(agentId, await port.peek(agentId).catch(() => null));
+    // The send loads the run anyway, so its messages may be read first.
+    if (port.peek) await this.noteTyped(agentId, await port.peek(agentId).catch(() => null), true);
     const sentAt = this.clock.now();
     try {
       await port.send(agentId, text, messageId, interrupt);
+      this.atWork.add(agentId);
       this.noteSent(agentId, this.clock.now());
     } catch (err) {
       if (/not found|no such agent|unknown agent|not connected/i.test(errorText(err))) throw err;
@@ -1715,6 +1723,7 @@ export class TaskRunner {
       // nothing: it may have been at work (or at a permission prompt) all along.
       const arrived = view?.lastUserMessageAt !== null && view?.lastUserMessageAt !== undefined && view.lastUserMessageAt >= sentAt - 5_000;
       if (!arrived) throw err;
+      this.atWork.add(agentId);
       this.noteSent(agentId, this.clock.now());
       this.log.info("a send reported an error, but the run took it up", { agent: agentId.slice(0, 8), error: errorText(err) });
     }
@@ -1732,13 +1741,22 @@ export class TaskRunner {
     this.put({ ...task, runs: task.runs.map((r) => (r.agentId === agentId ? { ...r, sentAt: Math.max(r.sentAt ?? 0, at) } : r)) });
   }
 
-  /** The run took a message hopkins did not send: the user carried it on there, so it is theirs and its tab stays open. */
-  private async noteTyped(agentId: string, view: RunView | null): Promise<void> {
+  /** Whether this hopkins saw the run at work (so it is loaded in Paseo: reading its messages starts nothing). */
+  wasAtWork(agentId: string): boolean {
+    return this.atWork.has(agentId);
+  }
+
+  /**
+   * The run took a message hopkins did not send: the user carried it on there, so it is theirs and
+   * its tab stays open. `readable`: its messages may be read (it is loaded, or about to be).
+   */
+  private async noteTyped(agentId: string, view: RunView | null, readable = false): Promise<void> {
     const task = this.taskOfRun(agentId);
     const run = task?.runs?.find((r) => r.agentId === agentId);
     if (!task || !run) return;
-    const found = await whoseMessages(task, run, view, this.port());
-    if (!found) return;
+    if (aliveIn(view)) this.atWork.add(agentId);
+    const found = await whoseMessages(task, run, view, this.port(), readable || this.atWork.has(agentId) || aliveIn(view));
+    if (!found || found === "retry") return;
     const current = this.store.getTask(task.id);
     if (!current?.runs?.some((r) => r.agentId === agentId)) return;
     this.put({ ...current, runs: current.runs.map((r) => (r.agentId === agentId ? { ...r, ...found } : r)) });

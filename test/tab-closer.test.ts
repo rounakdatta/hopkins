@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { buildRuns } from "../server/runs";
-import { closeDueAt, deliveredAt, FOCUS_HOLD_MS, hopkinsWrote, ownSentAt, TYPED_SLACK_MS, typedAt, verdict } from "../server/tab-closer";
+import { closeDueAt, deliveredAt, FOCUS_HOLD_MS, hopkinsWrote, ownSentAt, TYPED_SLACK_MS, typedAt, verdict, whoseMessages } from "../server/tab-closer";
 import type { RunView } from "../server/task-port";
 import type { Delivery, RunRecord, Task } from "../shared/model";
 import { focusedTask, runLine } from "../shared/runs";
@@ -93,16 +93,20 @@ describe("what never closes", () => {
         "merge the PR": [[{ work: 5 * MIN, every: MIN }, { ask: "Merge PR #12 now?" }]],
         "flaky deploy": [[{ work: 5 * MIN, every: MIN }, { report: "failed", text: "The deploy failed: the registry is down." }]],
         "long render": [[{ work: 10 * HOUR, every: 5 * MIN }, { report: "done", text: "Rendered." }]],
+        "done beside them": [quick("Done.")],
       },
     });
     const asks = sim.create("merge the PR");
     const fails = sim.create("flaky deploy");
     const works = sim.create("long render");
+    const done = sim.create("done beside them");
     await sim.run(3 * HOUR);
     expect(sim.task(asks).state).toBe("needs-you");
     expect(sim.task(works).state).toBe("running");
     for (const id of [asks, fails, works]) for (const a of sim.agentsOf(id)) expect(a.archived).toBe(false);
-    expect(closedLog(sim)).toEqual([]);
+    // The closer was at work all along: the done one beside them closed.
+    expect(sim.agentsOf(done)[0]!.archived).toBe(true);
+    expect(closedLog(sim).map((e) => e.task)).toEqual([done]);
   });
 
   it("a run you typed into: it is yours, stays open for good, and Runs says so", async () => {
@@ -215,9 +219,11 @@ describe("what never closes", () => {
   it("a task marked keepOpen, and nothing at all when closing is off", async () => {
     const sim = new Sim({ config: on, scripts: { "keep me": [quick("Kept.")], "plain one": [quick("Done.")] } });
     const kept = sim.create("keep me", { keepOpen: true });
+    const plainBeside = sim.create("plain one");
     expect(sim.task(kept).keepOpen).toBe(true);
     await sim.run(HOUR);
     expect(sim.agentsOf(kept)[0]!.archived).toBe(false);
+    expect(sim.agentsOf(plainBeside)[0]!.archived).toBe(true);
 
     const off = new Sim({ config: { closeDoneRunsAfterMs: null }, scripts: { "plain one": [quick("Done.")] } });
     const plain = off.create("plain one");
@@ -265,8 +271,25 @@ describe("what never closes", () => {
     fs.writeFileSync(file, JSON.stringify(state));
     sim.env.setConfig(on);
     sim.restartPlugin();
+    const after = sim.create("old one");
     await sim.run(HOUR);
     expect(sim.agentsOf(id)[0]!.archived).toBe(false);
+    // One done after it came in closes.
+    expect(sim.agentsOf(after).at(-1)!.archived).toBe(true);
+  });
+
+  it("turned off, then on again: what was done meanwhile stays open; what is done after closes", async () => {
+    const sim = new Sim({ config: on, scripts: { "while off": [quick("Done.")], "once on": [quick("Done.")] } });
+    await sim.run(3 * MIN);
+    sim.env.setConfig({ closeDoneRunsAfterMs: null });
+    const meanwhile = sim.create("while off");
+    await sim.run(HOUR);
+    expect(sim.task(meanwhile).state).toBe("done");
+    sim.env.setConfig(on);
+    const later = sim.create("once on");
+    await sim.run(HOUR);
+    expect(sim.agentsOf(meanwhile)[0]!.archived).toBe(false);
+    expect(sim.agentsOf(later)[0]!.archived).toBe(true);
   });
 });
 
@@ -290,6 +313,10 @@ describe("retries and resumes", () => {
     const runs = sim.task(id).runs!;
     expect(runs.at(-1)).toMatchObject({ closed: "done" });
     expect(runs.slice(0, -1).every((r) => r.closed === "superseded")).toBe(true);
+    // Runs still opens each of them: the last try, and the earlier ones under it.
+    const row = buildRuns(sim.env.store, sim.env.config(), sim.now).runs.find((r) => r.id === id)!;
+    expect(row.agentId).toBe(agents.at(-1)!.id);
+    expect(row.tries).toEqual(agents.slice(0, -1).map((a, i) => ({ agentId: a.id, n: i + 1 })));
   });
 
   it("an earlier try you typed into stays, while the rest close", async () => {
@@ -324,6 +351,120 @@ describe("retries and resumes", () => {
     expect(agent.told.length).toBe(2); // the brief and hopkins's resume: not a message of the user's
     expect(agent.archived).toBe(true);
     expect(agent.archives).toBe(1);
+  });
+});
+
+describe("found in review", () => {
+  it("an earlier try you took over is not closed when your message is buried deep in its conversation", async () => {
+    // Paseo is read a page at a time; this run's message is more pages back than hopkins reads.
+    const sim = new Sim({
+      config: on,
+      pageRows: 20,
+      maxPages: 3,
+      scripts: {
+        "fix the scanner": [
+          [{ work: 2 * MIN, every: MIN }, { error: "Could not find the scanner's settings page" }, { work: 40 * MIN, every: 10_000 }, { say: "Fixed it here too." }],
+          [{ work: 60 * MIN, every: MIN }, { report: "done", text: "Fixed." }],
+        ],
+      },
+    });
+    const id = sim.create("fix the scanner");
+    await sim.run(30 * MIN);
+    expect(sim.agentsOf(id)).toHaveLength(2);
+    const first = sim.agentsOf(id)[0]!;
+    sim.userTypes(first.id, "what went wrong? fix it");
+    await sim.run(2 * HOUR);
+    expect(sim.task(id).state).toBe("done");
+    expect(first.rows.length).toBeGreaterThan(3 * 20 + 10);
+    expect(first.archived).toBe(false);
+    expect(sim.task(id).runs![0]).toMatchObject({ kept: "yours" });
+    expect(sim.agentsOf(id)[1]!.archived).toBe(true);
+  });
+
+  it("a message that arrives while hopkins decides is not cut short", async () => {
+    const sim = new Sim({ config: on, scripts: { "late word": [[{ work: 5 * MIN, every: MIN }, { report: "done", text: "Done." }]] } });
+    const id = sim.create("late word");
+    expect(await untilDone(sim, id, 10 * MIN)).toBeGreaterThan(0);
+    const agent = sim.agentsOf(id)[0]!;
+    const peek = sim.port.peek!;
+    let armed = true;
+    sim.port.peek = async (agentId) => {
+      const view = await peek(agentId);
+      // Their message lands just after hopkins's first look (that look is stale now).
+      if (armed && agentId === agent.id) {
+        armed = false;
+        sim.userTypes(agent.id, "one more thing: add the receipt");
+      }
+      return view;
+    };
+    await sim.run(HOUR);
+    expect(armed).toBe(false);
+    expect(agent.archived).toBe(false);
+    expect(sim.task(id).runs![0]).toMatchObject({ kept: "yours" });
+  });
+
+  it("a run whose own child agent is still at work is not closed (Paseo would archive the child too)", async () => {
+    const sim = new Sim({ config: on, scripts: { "with a helper": [quick("Done.")] } });
+    const id = sim.create("with a helper");
+    expect(await untilDone(sim, id, 10 * MIN)).toBeGreaterThan(0);
+    const agent = sim.agentsOf(id)[0]!;
+    sim.children.set(agent.id, 1);
+    await sim.run(10 * MIN);
+    expect(agent.archived).toBe(false);
+    sim.children.set(agent.id, 0);
+    await sim.run(3 * MIN);
+    expect(agent.archived).toBe(true);
+  });
+
+  it("the 14-day archiver leaves a run you took over open, too", async () => {
+    const sim = new Sim({ config: { ...on, archiveRunsAfterMs: 30 * MIN }, scripts: { "my run now": [[{ work: 20 * MIN, every: MIN }, { report: "done", text: "Done." }]], "plain": [quick("Done.")] } });
+    const id = sim.create("my run now");
+    const plain = sim.create("plain");
+    await sim.run(10 * MIN);
+    sim.userTypes(sim.agentsOf(id)[0]!.id, "I'll take it from here");
+    await sim.run(4 * HOUR);
+    expect(sim.task(id).runs![0]).toMatchObject({ kept: "yours" });
+    expect(sim.agentsOf(id)[0]!.archived).toBe(false);
+    expect(sim.agentsOf(plain)[0]!.archived).toBe(true);
+  });
+
+  it("a run this hopkins never saw at work is never loaded to read its messages: the times decide", async () => {
+    const sim = new Sim({
+      config: on,
+      scripts: {
+        "quick fail then fix": [
+          [{ work: 30_000, every: 10_000 }, { error: "Could not find the config file" }],
+          [{ work: 10 * MIN, every: MIN }, { report: "done", text: "Fixed." }],
+        ],
+      },
+    });
+    const id = sim.create("quick fail then fix");
+    await sim.run(3 * MIN);
+    // Its first try was recorded by the release before (no "last checked" mark on it) ...
+    const before = sim.task(id);
+    sim.env.store.putTask({ ...before, runs: before.runs!.map((r, i) => (i === 0 ? { ...r, seenUserAt: undefined } : r)) });
+    sim.env.store.save();
+    // ... then hopkins reloads and the daemon restarts: that try is unloaded and unknown to this hopkins.
+    sim.restartPlugin();
+    sim.restartDaemon();
+    await sim.run(30_000, 5_000);
+    sim.reconnect();
+    await sim.run(2 * HOUR);
+    expect(sim.task(id).state).toBe("done");
+    const [first] = sim.agentsOf(id);
+    expect(sim.task(id).runs![0]!.seenUserAt).toBeUndefined();
+    expect(first!.archived).toBe(true);
+    expect(sim.timelineLoads).toBe(0);
+  });
+
+  it("a read that fails is tried again, not guessed", async () => {
+    const T0 = Date.parse("2026-11-30T06:00:00Z");
+    const task = { id: "t_r", agentId: "a1", runs: [{ agentId: "a1", startedAt: T0, how: "first", seenUserAt: T0 }] } as unknown as Task;
+    const view = { ...idleView(), lastUserMessageAt: T0 + 30_000 };
+    const failing = { userMessages: async () => { throw new Error("timed out reading a run's messages"); } } as never;
+    expect(await whoseMessages(task, task.runs![0]!, view, failing, true)).toBe("retry");
+    // Not readable (not loaded): the times decide, with no read at all.
+    expect(await whoseMessages(task, task.runs![0]!, view, failing, false)).toBeNull();
   });
 });
 
@@ -387,10 +528,10 @@ describe("robust", () => {
     expect(sim.timelineLoads).toBe(0);
   });
 
-  it("the hopkins conversation is never a candidate", () => {
+  it("the hopkins conversation is never a candidate, even labelled as a run", () => {
     const task = { id: "t_1", agentId: "thread-agent", runs: [{ agentId: "thread-agent", startedAt: 0, how: "first" }] } as unknown as Task;
-    const view = { ...idleView(), labels: { "hopkins.role": "thread" } };
-    expect(verdict(task, task.runs![0]!, view, "thread-agent")).toEqual({ kind: "keep", why: "not-hopkins" });
+    expect(verdict(task, task.runs![0]!, { ...idleView(), labels: { "hopkins.role": "thread" } }, "thread-agent")).toEqual({ kind: "keep", why: "not-hopkins" });
+    expect(verdict(task, task.runs![0]!, { ...idleView(), labels: { "hopkins.role": "task", "hopkins.task": "t_1" } }, "thread-agent")).toEqual({ kind: "keep", why: "not-hopkins" });
   });
 });
 
@@ -401,20 +542,22 @@ describe("the rules on their own", () => {
   const delivery = (over: Partial<Delivery>): Delivery => ({ id: "d1", reminderIds: [], kind: "note", task: { id: "t_abc", state: "done" }, createdAt: T, state: "pending", attempts: 0, ...over });
 
   it("when the report reached the user", () => {
-    expect(deliveredAt(task(), [delivery({})], T + MIN)).toBeNull();
-    expect(deliveredAt(task(), [delivery({ state: "sent", sentAt: T + 9_000 })], T + MIN)).toBe(T + 9_000);
+    expect(deliveredAt(task(), [delivery({})])).toBeNull();
+    expect(deliveredAt(task(), [delivery({ state: "sent", sentAt: T + 9_000 })])).toBe(T + 9_000);
     const note = delivery({ id: "d2", task: undefined, state: "sent", sentAt: T + 8 * HOUR });
-    expect(deliveredAt(task(), [delivery({ state: "sent", mergedInto: "d2" }), note], T + 9 * HOUR)).toBe(T + 8 * HOUR);
-    expect(deliveredAt(task(), [], T + MIN)).toBe(T);
-    expect(deliveredAt(task(), [delivery({ createdAt: T - HOUR, state: "sent", sentAt: T - HOUR })], T + MIN)).toBe(T);
-    expect(deliveredAt(task(), [delivery({})], T + 7 * HOUR)).toBe(T);
+    expect(deliveredAt(task(), [delivery({ state: "sent", mergedInto: "d2" }), note])).toBe(T + 8 * HOUR);
+    // Merged into a note still held (quiet hours): not yet.
+    expect(deliveredAt(task(), [delivery({ state: "sent", mergedInto: "d2" }), { ...note, state: "pending", sentAt: undefined }])).toBeNull();
+    expect(deliveredAt(task(), [])).toBe(T);
+    expect(deliveredAt(task(), [delivery({ createdAt: T - HOUR, state: "sent", sentAt: T - HOUR })])).toBe(T);
   });
 
   it("the grace, and a tab in view", () => {
     const sent = [delivery({ state: "sent", sentAt: T + 5_000 })];
-    expect(closeDueAt(task(), sent, undefined, GRACE, T)).toBe(T + 5_000 + GRACE);
-    expect(closeDueAt(task(), sent, T + 3 * MIN, GRACE, T)).toBe(T + 3 * MIN + FOCUS_HOLD_MS);
-    expect(closeDueAt(task(), sent, T + 3 * MIN, 10 * MIN, T)).toBe(T + 13 * MIN);
+    expect(closeDueAt(task(), sent, undefined, GRACE)).toBe(T + 5_000 + GRACE);
+    expect(closeDueAt(task(), sent, T + 3 * MIN, GRACE)).toBe(T + 3 * MIN + FOCUS_HOLD_MS);
+    expect(closeDueAt(task(), sent, T + 3 * MIN, 10 * MIN)).toBe(T + 13 * MIN);
+    expect(closeDueAt(task(), [delivery({})], undefined, GRACE)).toBeNull();
   });
 
   it("whose last message it was", () => {
@@ -427,13 +570,19 @@ describe("the rules on their own", () => {
     expect(typedAt(task(), { ...run, typedAt: T - 20 * MIN }, { lastUserMessageAt: null })).toBe(T - 20 * MIN);
   });
 
-  it("which messages hopkins wrote", () => {
+  it("which messages hopkins wrote, and which nobody typed", () => {
+    // Typed in the app (a random id), "hopkins: …" is the user's; read back with no id, it is hopkins's note.
+    expect(hopkinsWrote({ id: "b9e2dd31-cb6d", text: "hopkins: please also check the logs" })).toBe(false);
+    // An injected block in front of the user's words does not hide them.
+    expect(hopkinsWrote({ id: "u-1", text: "<system-reminder>The date changed.</system-reminder>\n\nfix the second bug too" })).toBe(false);
+    expect(hopkinsWrote({ id: "u-2", text: "<system-reminder>The date changed.</system-reminder>" })).toBe(true);
+    expect(hopkinsWrote({ id: "u-3", text: "<task-notification><task-id>b1</task-id></task-notification>\n\n[Request interrupted by user]" })).toBe(true);
     expect(hopkinsWrote({ id: "hopkins-resume-t_abc-1796018973122", text: "anything" })).toBe(true);
     expect(hopkinsWrote({ id: "46c58bbb-7892", text: "hopkins started this conversation to do something the user asked for…" })).toBe(true);
     expect(hopkinsWrote({ id: null, text: "hopkins: this run stopped at 11:38am before it finished (…). Pick up where you left off." })).toBe(true);
     expect(hopkinsWrote({ id: null, text: "hopkins asked for this check. The user is not watching; answer only from what you can see." })).toBe(true);
     // Notes Claude Code injects itself, and a stop's marker, are nobody's typing.
-    expect(hopkinsWrote({ id: null, text: "<task-notification> <task-id>b57udq3w5</task-id> <summary>Monitor event</summary>" })).toBe(true);
+    expect(hopkinsWrote({ id: null, text: "<task-notification> <task-id>b57udq3w5</task-id> <summary>Monitor event</summary></task-notification>" })).toBe(true);
     expect(hopkinsWrote({ id: null, text: "[Request interrupted by user]" })).toBe(true);
     expect(hopkinsWrote({ id: "b9e2dd31-cb6d", text: "also add the photo from Sunday" })).toBe(false);
     expect(hopkinsWrote({ id: null, text: "hopkins, why did you stop?" })).toBe(false);
