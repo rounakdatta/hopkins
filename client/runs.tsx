@@ -111,7 +111,7 @@ export function RunsList(props: { colors: Colors; phone: boolean; switcher: Reac
 
       {view.runs.length > 0 ? (
         <Text style={[type.small, { color: colors.foregroundMuted, paddingHorizontal: space.xs }]}>
-          {open ? "Each run is a conversation in Paseo too: its search finds it by the task's name." : "This app can't open a run from here; Paseo's search finds each one by its task's name."}
+          {open ? "Each run is a conversation in Paseo too: History finds it by its task's name. A done run's tab closes by itself; tap it here to open it again." : "This app can't open a run from here; Paseo's History finds each one by its task's name."}
         </Text>
       ) : null}
     </View>
