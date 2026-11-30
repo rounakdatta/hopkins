@@ -243,6 +243,9 @@ export class TabCloser {
     const v = verdict(task, run, view, this.store.threadAgentId());
     const now = this.clock.now();
     if (v.kind === "wait") return "wait";
+    // Came into view while this pass waited on Paseo: not closed under them.
+    const seen = this.focus.get(taskId);
+    if (v.kind === "close" && seen !== undefined && now - seen < FOCUS_HOLD_MS) return "wait";
     if (v.kind === "keep") {
       this.record(task, agentId, { kept: v.why, ...(v.typedAt ? { typedAt: v.typedAt } : {}) });
       this.log.info("kept a finished run's tab open", { task: task.id, agent: agentId.slice(0, 8), why: v.why });
