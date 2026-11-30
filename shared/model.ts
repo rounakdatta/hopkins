@@ -229,8 +229,16 @@ export const RunRecordSchema = z.looseObject({
   why: z.string().optional(),
   /** When it was picked up again in place, and why it had stopped. */
   resumes: z.array(z.object({ at: z.number(), why: z.string() })).optional(),
-  /** When hopkins archived it in Paseo (finished long ago; never deleted). */
+  /** When hopkins archived it in Paseo (finished long ago, or its tab closed once its work was done; never deleted). */
   archivedAt: z.number().optional(),
+  /** Why its tab was closed: "done" (its task's last run), "superseded" (an earlier try of a task that got done), "already" (it was closed before hopkins looked). */
+  closed: z.string().optional(),
+  /** Its tab stays open for good, and why: "yours" (you typed into it), "not-hopkins" (Paseo does not list it as this task's run), "gone". */
+  kept: z.string().optional(),
+  /** When hopkins last sent a message into it (the brief, a resume, a nudge, an answer passed on): later messages are someone else's. */
+  sentAt: z.number().optional(),
+  /** When hopkins saw a message in it that it did not send itself: the user carried it on, so it is theirs. */
+  typedAt: z.number().optional(),
 });
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 
@@ -328,6 +336,8 @@ export const TaskSchema = z.looseObject({
   startingFrom: HoldSchema.optional().catch(undefined),
   /** Times hopkins carried it on by itself after an expired sign-in, in this outage (bounded: then only the user can). */
   signInAutos: z.number().int().min(0).optional().catch(undefined),
+  /** Keep its runs' tabs open when it is done (hopkins_task keepOpen). */
+  keepOpen: z.boolean().optional().catch(undefined),
 });
 export type Task = z.infer<typeof TaskSchema>;
 

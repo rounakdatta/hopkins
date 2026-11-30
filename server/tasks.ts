@@ -26,6 +26,7 @@ import { providerNotice, readStop, RESET_MARGIN_MS } from "./stops";
 import { askedIdOf } from "./asked";
 import type { Store } from "./store";
 import type { RunView } from "./task-port";
+import { typedAt } from "./tab-closer";
 
 /** The slice of Paseo a task needs, so the runner can be tested without a daemon. */
 export interface TaskPort {
@@ -38,6 +39,8 @@ export interface TaskPort {
   waitForFinish(agentId: string, timeoutMs: number): Promise<FinishResult>;
   /** What Paseo says about the run now; null when it is gone. */
   observe?(agentId: string): Promise<RunView | null>;
+  /** The same from Paseo's record alone, without loading a run that is not loaded (nothing starts). */
+  peek?(agentId: string): Promise<RunView | null>;
   /** Sends words into the run as the user's own message. Steers a working turn rather than interrupting it, unless `interrupt`. */
   send?(agentId: string, text: string, messageId: string, interrupt?: boolean): Promise<void>;
   /** Ends the run's current turn and its background jobs; false when this connection cannot end a turn. */
@@ -72,6 +75,8 @@ export interface CreateTaskInput {
   maxHours?: number;
   quietMinutes?: number;
   stallMinutes?: number;
+  /** Keep its runs' tabs open when it is done (they close by themselves otherwise). */
+  keepOpen?: boolean;
 }
 
 const OPEN: readonly TaskState[] = ["scheduled", "running", "needs-you", "missed"];
@@ -232,6 +237,23 @@ function withRunEnd(runs: RunRecord[] | undefined, agentId: string | null, at: n
   return runs.map((r) => (r.agentId === agentId ? { ...r, endedAt: at, outcome, ...(why ? { why: why.slice(0, 300) } : { why: undefined }) } : r));
 }
 
+/** The marks the stored runs have that a copy lacks, kept: they only ever get set. */
+function withRunMarks(runs: RunRecord[], stored: RunRecord[]): RunRecord[] {
+  return runs.map((r) => {
+    const s = stored.find((x) => x.agentId === r.agentId);
+    if (!s) return r;
+    const sentAt = Math.max(r.sentAt ?? 0, s.sentAt ?? 0);
+    return {
+      ...r,
+      ...(sentAt ? { sentAt } : {}),
+      ...(r.typedAt ?? s.typedAt ? { typedAt: r.typedAt ?? s.typedAt } : {}),
+      ...(r.closed ?? s.closed ? { closed: r.closed ?? s.closed } : {}),
+      ...(r.kept ?? s.kept ? { kept: r.kept ?? s.kept } : {}),
+      ...(r.archivedAt ?? s.archivedAt ? { archivedAt: r.archivedAt ?? s.archivedAt } : {}),
+    };
+  });
+}
+
 function withResume(runs: RunRecord[] | undefined, agentId: string, at: number, why: string): RunRecord[] {
   const list = withRun(runs, agentId, at, "adopted");
   return list.map((r) => (r.agentId === agentId ? { ...r, endedAt: undefined, outcome: undefined, why: undefined, resumes: [...(r.resumes ?? []), { at, why: why.slice(0, 200) }].slice(-20) } : r));
@@ -314,6 +336,7 @@ export class Tasks {
       source,
       ...(by !== undefined ? { by } : {}),
       ...(supervise ? { supervise } : {}),
+      ...(input.keepOpen ? { keepOpen: true } : {}),
     };
     this.store.putTask(task);
     this.store.save();
@@ -1327,6 +1350,7 @@ export class TaskRunner {
       return;
     }
     // They are talking to it in the run: it is their conversation, not hopkins's to nudge.
+    this.noteTyped(task.agentId, view);
     const lastTyped = view?.lastUserMessageAt ?? null;
     const ours = Math.max(task.live?.sentAt ?? 0, task.startedAt ?? 0);
     if (lastTyped !== null && lastTyped > ours + 15_000 && now - lastTyped < PRESENT_MS) {
@@ -1496,6 +1520,7 @@ export class TaskRunner {
         if (!this.following.has(id) && !this.starting.has(id)) this.dead(id, "its conversation is gone", true);
         return;
       }
+      this.noteTyped(task.agentId, view);
       const signals = this.signals;
       const wrote = signals ? signals.lastWrite(view) : null;
       const progress = signals ? signals.progress(current) : null;
@@ -1670,9 +1695,13 @@ export class TaskRunner {
   private async sendSure(agentId: string, text: string, messageId: string, interrupt = false): Promise<void> {
     const port = this.port();
     if (!port?.send) throw new Error("hopkins is not connected to Paseo yet");
+    // A message of theirs since hopkins's own last one makes the run theirs: seen now, before this
+    // send would hide it (Paseo keeps only the time of the latest message).
+    if (port.peek) this.noteTyped(agentId, await port.peek(agentId).catch(() => null));
     const sentAt = this.clock.now();
     try {
       await port.send(agentId, text, messageId, interrupt);
+      this.noteSent(agentId, this.clock.now());
     } catch (err) {
       if (/not found|no such agent|unknown agent|not connected/i.test(errorText(err))) throw err;
       if (this.sendSettleMs > 0) await new Promise((resolve) => setTimeout(resolve, this.sendSettleMs));
@@ -1681,8 +1710,33 @@ export class TaskRunner {
       // nothing: it may have been at work (or at a permission prompt) all along.
       const arrived = view?.lastUserMessageAt !== null && view?.lastUserMessageAt !== undefined && view.lastUserMessageAt >= sentAt - 5_000;
       if (!arrived) throw err;
+      this.noteSent(agentId, this.clock.now());
       this.log.info("a send reported an error, but the run took it up", { agent: agentId.slice(0, 8), error: errorText(err) });
     }
+  }
+
+  /** The task a run belongs to (its current run or an earlier one). */
+  private taskOfRun(agentId: string): Task | undefined {
+    return this.store.tasks().find((t) => t.agentId === agentId || t.runs?.some((r) => r.agentId === agentId));
+  }
+
+  /** hopkins's own message reached the run: anything later in it is someone else's. */
+  private noteSent(agentId: string, at: number): void {
+    const task = this.taskOfRun(agentId);
+    if (!task?.runs?.some((r) => r.agentId === agentId)) return;
+    this.put({ ...task, runs: task.runs.map((r) => (r.agentId === agentId ? { ...r, sentAt: Math.max(r.sentAt ?? 0, at) } : r)) });
+  }
+
+  /** The run took a message hopkins did not send: the user carried it on there, so it is theirs and its tab stays open. */
+  private noteTyped(agentId: string, view: RunView | null): void {
+    const task = this.taskOfRun(agentId);
+    const run = task?.runs?.find((r) => r.agentId === agentId);
+    if (!task || !run || run.typedAt) return;
+    const at = typedAt(task, run, view);
+    if (at === null) return;
+    this.put({ ...task, runs: task.runs!.map((r) => (r.agentId === agentId ? { ...r, typedAt: at } : r)) });
+    this.store.event("run-typed-in", { id: task.id });
+    this.log.info("the user typed into a run: it stays theirs", { task: task.id, agent: agentId.slice(0, 8) });
   }
 
   // --- the user's controls ---------------------------------------------------------------------
@@ -1960,6 +2014,9 @@ export class TaskRunner {
    */
   private put(task: Task, fresh = false): void {
     const before = this.store.getTask(task.id);
+    // A run's marks only ever get set (hopkins's last message, the user's, its tab closed or kept): a
+    // copy read before one was set must not undo it.
+    if (before?.runs && task.runs) task = { ...task, runs: withRunMarks(task.runs, before.runs) };
     // Only an open stretch adds time: a re-read that sets a waiting task "running" for a moment, to
     // record how its turn ended, opens none (and must not count the hours it waited).
     const ends = before?.stretchAt !== undefined && task.state !== "running";

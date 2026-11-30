@@ -58,6 +58,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     quiet: null,
     digestMs: 0,
     archiveRunsAfterMs: 0,
+    closeDoneRunsAfterMs: null,
     ...overrides,
   };
 }

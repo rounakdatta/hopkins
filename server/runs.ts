@@ -31,6 +31,7 @@ export function buildRuns(store: Store, cfg: Config, now: number): RunsView {
       title: runTitle(t.text),
       state: t.state,
       ...(t.state === "needs-you" && t.unreported ? { unreported: true } : {}),
+      ...(t.runs?.some((r) => r.typedAt || r.kept === "yours") ? { yours: true } : {}),
       agentId: t.agentId,
       ...at(t.startedAt ?? t.dueAt),
       report: shorten(t.report ?? t.error),
