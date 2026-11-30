@@ -116,10 +116,16 @@ export function verdict(task: Task, run: RunRecord, view: RunView | null, thread
   return { kind: "close", why: run.agentId === task.agentId ? "done" : "superseded" };
 }
 
+/** A run that is at work (or waits on a permission) after its task is done is looked at again this often, not every tick. */
+const LOOK_AGAIN_MS = 60_000;
+
 export class TabCloser {
   /** The last time an app reported one of a task's runs in view, by task. */
   private readonly focus = new Map<string, number>();
+  private readonly lastLook = new Map<string, number>();
   private readonly startedAt: number;
+  /** Tasks done before this are left alone (the one-time tidy is for them): set once, kept across reloads. */
+  readonly since: number;
   private passing: Promise<void> | null = null;
 
   constructor(
@@ -130,6 +136,7 @@ export class TabCloser {
     private readonly log: Logger,
   ) {
     this.startedAt = clock.now();
+    this.since = store.closeRunsSince(this.startedAt);
   }
 
   /** An app has this task's run in view (its composer is focused). */
@@ -156,20 +163,21 @@ export class TabCloser {
     const port = this.port();
     if (graceMs === null || !port?.peek || !port.archive) return;
     if (now - this.startedAt < START_HOLD_MS) return;
-    // Runs done before this release are left to the one-time tidy: nobody is surprised by a wave of closing tabs.
-    const since = this.store.closeRunsSince(now);
     const deliveries = this.store.deliveries();
     let closed = 0;
     for (const task of this.store.tasks()) {
       if (closed >= PER_PASS) break;
       if (task.state !== "done" || task.kind === "check" || task.keepOpen) continue;
-      if ((task.finishedAt ?? task.updatedAt) < since) continue;
+      // Runs done before this release are left to the one-time tidy: nobody is surprised by a wave of closing tabs.
+      if ((task.finishedAt ?? task.updatedAt) < this.since) continue;
       const runs = openRuns(task);
       if (runs.length === 0) continue;
       const due = closeDueAt(task, deliveries, this.focus.get(task.id), graceMs, now);
       if (due === null || now < due) continue;
       for (const run of runs) {
         if (closed >= PER_PASS) break;
+        if (now - (this.lastLook.get(run.agentId) ?? 0) < LOOK_AGAIN_MS) continue;
+        this.lastLook.set(run.agentId, now);
         const result = await this.decide(task.id, run.agentId, port);
         if (result === "closed") closed += 1;
         if (result === "error") return;

@@ -11,6 +11,7 @@ import { Retries } from "../server/retry";
 import type { HostProbe, RunSignals } from "../server/signals";
 import type { RunView } from "../server/task-port";
 import { TaskRunner, Tasks, type TaskPort, type TaskReporter } from "../server/tasks";
+import { TabCloser } from "../server/tab-closer";
 import type { LastTurn } from "../server/transcript";
 import { buildToday } from "../server/today";
 import type { Source, Task } from "../shared/model";
@@ -56,6 +57,10 @@ export class SimAgent {
   permissions = 0;
   lastUserMessageAt: number | null = null;
   archived = false;
+  /** Times it was archived (closed): idempotence is proven by this staying at one. */
+  archives = 0;
+  /** Its labels in Paseo: what hopkins gives a run (tests can change them). */
+  labels: Record<string, string> = {};
   /** Everything sent to it, in order (the first is the brief). */
   told: string[] = [];
   messageIds = new Set<string>();
@@ -78,6 +83,8 @@ export interface SimOptions {
   start?: string;
   /** Scripts for each run of a task, by task text: the first run gets the first, and so on (the last repeats). */
   scripts: Record<string, Step[][]>;
+  /** How long a task's report takes to reach the hopkins conversation (Infinity: it never does). Default 5 s. */
+  deliveryMs?: number;
   cores?: number;
   load?: number;
   freeMemory?: number;
@@ -89,6 +96,7 @@ export class Sim {
   env: ReturnType<typeof setup>;
   tasks: Tasks;
   runner: TaskRunner;
+  closer: TabCloser;
   /** How many times hopkins itself restarted (see restartPlugin). */
   pluginRestarts = 0;
   readonly agents = new Map<string, SimAgent>();
@@ -116,15 +124,20 @@ export class Sim {
     this.load = options.load ?? 0.5;
     this.freeMemory = options.freeMemory ?? 60;
     this.ready = options.ready ?? new Set();
-    [this.tasks, this.runner] = this.wire();
+    [this.tasks, this.runner, this.closer] = this.wire();
     this.source = { via: "agent", agentId: "asker", agentTitle: "planning", cwd: home, at: this.env.clock.now() };
   }
 
   /** hopkins's task side over the current store: what a plugin start builds. */
-  private wire(): [Tasks, TaskRunner] {
+  private wire(): [Tasks, TaskRunner, TabCloser] {
     const tasks = new Tasks(this.env.store, this.env.reminders, this.env.clock, this.env.config);
     const reporter: TaskReporter = {
-      report: (t) => void this.told.push(structuredClone(t)),
+      report: (t) => {
+        this.told.push(structuredClone(t));
+        // As the delivery queue does: the outcome waits to be sent to the hopkins conversation.
+        this.env.store.putDelivery({ id: `d_sim${++this.seq}`, reminderIds: [], kind: "note", task: { id: t.id, state: t.state }, createdAt: this.now, state: "pending", attempts: 0 });
+        this.env.store.save();
+      },
       note: (text) => void this.notes.push(text),
     };
     const runner = new TaskRunner(this.env.store, tasks, () => (this.connected ? this.port : null), reporter, this.env.clock, this.env.config, silentLogger);
@@ -133,7 +146,8 @@ export class Sim {
     runner.sendSettleMs = 0;
     runner.host = { cores: () => this.options.cores ?? 6, load: () => this.load, freeMemoryPercent: () => this.freeMemory } satisfies HostProbe;
     runner.prereqs = { check: async (name: string) => ({ ok: this.ready.has(name), step: `${name} is not ready: fix it.` }) } satisfies Prereqs;
-    return [tasks, runner];
+    const closer = new TabCloser(this.env.store, () => (this.connected ? this.port : null), this.env.clock, this.env.config, silentLogger);
+    return [tasks, runner, closer];
   }
 
   /**
@@ -150,7 +164,7 @@ export class Sim {
     store.load();
     const reminders = new Reminders(store, this.env.clock, this.env.config, idFactory());
     this.env = { ...this.env, store, reminders };
-    [this.tasks, this.runner] = this.wire();
+    [this.tasks, this.runner, this.closer] = this.wire();
     this.pluginRestarts += 1;
     if (this.connected) this.runner.recover();
   }
@@ -187,6 +201,7 @@ export class Sim {
       const scripts = this.options.scripts[task.text] ?? [[{ work: 60_000, every: 30_000 }, { report: "done", text: "Done." }]];
       const script = scripts[Math.min(n, scripts.length - 1)]!;
       const agent = new SimAgent(`agent-${++this.seq}`, task.text, structuredClone(script), this.now);
+      agent.labels = { "hopkins.role": "task", "hopkins.task": task.id };
       this.agents.set(agent.id, agent);
       this.created.push({ agentId: agent.id, task: task.text, at: this.now });
       created(agent.id);
@@ -219,7 +234,14 @@ export class Sim {
         sessionId: a.id,
         archived: a.archived,
         lastEventAt: a.loaded ? a.lastWrite : null,
+        labels: { ...a.labels },
       };
+      return view;
+    },
+    peek: async (agentId) => {
+      const view = await this.port.observe!(agentId);
+      if (view) delete view.lastEventAt;
+      this.peeks += 1;
       return view;
     },
     send: async (agentId, text, messageId, interrupt) => {
@@ -260,7 +282,12 @@ export class Sim {
     },
     archive: async (agentId) => {
       const a = this.agents.get(agentId);
-      if (a) a.archived = true;
+      if (!a) throw new Error(`Agent not found: ${agentId}`);
+      // As Paseo: archiving a run at work stops it first.
+      if (a.inTurn) this.endTurn(a, { status: "idle", lastMessage: "(stopped)" }, { ended: "interrupted", text: null, at: this.now }, true);
+      a.archived = true;
+      a.archives += 1;
+      a.loaded = false;
     },
     signedIn: async () => this.signedIn,
   };
@@ -365,6 +392,27 @@ export class Sim {
     }
   }
 
+  /**
+   * The user types into a run's tab (not through hopkins): Paseo records the message and the run
+   * takes it up, starting a turn (or steered into the one at work). A message brings an archived
+   * (closed) run back, as in Paseo.
+   */
+  userTypes(agentId: string, text: string): void {
+    const a = this.agents.get(agentId);
+    if (!a) throw new Error(`no agent ${agentId}`);
+    a.archived = false;
+    a.loaded = true;
+    if (a.inTurn) {
+      a.told.push(text);
+      a.lastUserMessageAt = this.now;
+      return;
+    }
+    this.startTurn(a, text);
+  }
+
+  /** Times hopkins looked at a run's record (peek): each is a request to Paseo. */
+  peeks = 0;
+
   /** The daemon restarts: every turn dies with it, waits fail, and no agent is loaded until something is sent to it. */
   restartDaemon(): void {
     this.connected = false;
@@ -412,7 +460,15 @@ export class Sim {
           }
         }
       }
-      if (this.connected) this.runner.tick(this.now);
+      // The queue sends what is waiting to the hopkins conversation.
+      const deliveryMs = this.options.deliveryMs ?? 5_000;
+      for (const d of this.env.store.deliveries()) {
+        if (d.state === "pending" && this.now - d.createdAt >= deliveryMs) this.env.store.putDelivery({ ...d, state: "sent", sentAt: d.createdAt + deliveryMs });
+      }
+      if (this.connected) {
+        this.runner.tick(this.now);
+        void this.closer.tick(this.now);
+      }
       await this.settle();
       this.measure();
       each?.();
