@@ -414,6 +414,10 @@ describe("the rules on their own", () => {
     expect(hopkinsWrote({ id: "hopkins-resume-t_abc-1796018973122", text: "anything" })).toBe(true);
     expect(hopkinsWrote({ id: "46c58bbb-7892", text: "hopkins started this conversation to do something the user asked for…" })).toBe(true);
     expect(hopkinsWrote({ id: null, text: "hopkins: this run stopped at 11:38am before it finished (…). Pick up where you left off." })).toBe(true);
+    expect(hopkinsWrote({ id: null, text: "hopkins asked for this check. The user is not watching; answer only from what you can see." })).toBe(true);
+    // Notes Claude Code injects itself, and a stop's marker, are nobody's typing.
+    expect(hopkinsWrote({ id: null, text: "<task-notification> <task-id>b57udq3w5</task-id> <summary>Monitor event</summary>" })).toBe(true);
+    expect(hopkinsWrote({ id: null, text: "[Request interrupted by user]" })).toBe(true);
     expect(hopkinsWrote({ id: "b9e2dd31-cb6d", text: "also add the photo from Sunday" })).toBe(false);
     expect(hopkinsWrote({ id: null, text: "hopkins, why did you stop?" })).toBe(false);
   });

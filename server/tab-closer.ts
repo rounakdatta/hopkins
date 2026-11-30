@@ -70,12 +70,14 @@ export function typedAt(task: Task, run: RunRecord, view: Pick<RunView, "lastUse
 
 /**
  * Whether hopkins wrote this message into the run: its own messages carry a "hopkins-…" message id
- * (a pick-up, a nudge, an answer passed on), and their words start "hopkins: ", or with the brief's
- * own first line. Ids can be lost when a run is read back from its transcript; the words are not.
+ * (a pick-up, a nudge, an answer passed on), and their words start "hopkins: ", or with the first
+ * line of a brief or of a reminder's check. Ids can be lost when a run is read back from its
+ * transcript; the words are not.
  */
 export function hopkinsWrote(message: { id: string | null; text: string }): boolean {
   if (message.id?.startsWith("hopkins-")) return true;
-  return /^(hopkins: |hopkins started this conversation )/.test(message.text.trimStart());
+  // Not typed by anyone either: a note Claude Code injects itself (a background job finished), or a stop's marker.
+  return /^(hopkins: |hopkins started this conversation |hopkins asked for this check\. |<task-notification>|<system-reminder>|\[Request interrupted)/.test(message.text.trimStart());
 }
 
 /**
@@ -173,6 +175,8 @@ export class TabCloser {
   /** An app has this task's run in view (its composer is focused). */
   noteFocus(taskId: string, now = this.clock.now()): void {
     if (!this.store.getTask(taskId)) return;
+    // Told when it comes into view, not on every report (every 30 seconds while it stays).
+    if (now - (this.focus.get(taskId) ?? 0) > FOCUS_HOLD_MS) this.log.info("a run is in view: its tab is not closed while it is", { task: taskId });
     this.focus.set(taskId, now);
   }
 
