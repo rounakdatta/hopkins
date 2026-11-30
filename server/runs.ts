@@ -32,7 +32,7 @@ export function buildRuns(store: Store, cfg: Config, now: number): RunsView {
       state: t.state,
       ...(t.state === "needs-you" && t.unreported ? { unreported: true } : {}),
       ...(t.runs?.some((r) => r.typedAt || r.kept === "yours") ? { yours: true } : {}),
-      ...((t.runs?.length ?? 0) > 1 ? { tries: t.runs!.map((r, i) => ({ agentId: r.agentId, n: i + 1 })).filter((r) => r.agentId !== t.agentId) } : {}),
+      ...((t.runs?.length ?? 0) > 1 ? { tries: t.runs!.filter((r) => r.agentId !== t.agentId).map((r) => ({ agentId: r.agentId, time: at(r.startedAt).when })) } : {}),
       agentId: t.agentId,
       ...at(t.startedAt ?? t.dueAt),
       report: shorten(t.report ?? t.error),

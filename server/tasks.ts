@@ -577,6 +577,9 @@ export class TaskRunner {
    * made but never recorded is found by its label; one with no run at all starts again.
    */
   recover(): void {
+    // Connected again: the daemon may have restarted meanwhile, unloading every run, so none counts
+    // as seen at work (reading one would load it) until it is seen again.
+    this.atWork.clear();
     for (const task of this.store.tasks()) {
       // Waiting on them, or failed at the time limit: its run may have moved on while hopkins was away.
       if (rereadable(task) && task.agentId) {
