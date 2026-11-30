@@ -239,6 +239,8 @@ export const RunRecordSchema = z.looseObject({
   sentAt: z.number().optional(),
   /** When hopkins saw a message in it that it did not send itself: the user carried it on, so it is theirs. */
   typedAt: z.number().optional(),
+  /** Paseo's time of its latest message when hopkins last checked whose its messages were (newer ones are checked again). */
+  seenUserAt: z.number().optional(),
 });
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 
