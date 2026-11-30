@@ -31,6 +31,8 @@ export function buildRuns(store: Store, cfg: Config, now: number): RunsView {
       title: runTitle(t.text),
       state: t.state,
       ...(t.state === "needs-you" && t.unreported ? { unreported: true } : {}),
+      ...(t.runs?.some((r) => r.typedAt || r.kept === "yours") ? { yours: true } : {}),
+      ...((t.runs?.length ?? 0) > 1 ? { tries: t.runs!.filter((r) => r.agentId !== t.agentId).map((r) => ({ agentId: r.agentId, time: at(r.startedAt).when })) } : {}),
       agentId: t.agentId,
       ...at(t.startedAt ?? t.dueAt),
       report: shorten(t.report ?? t.error),

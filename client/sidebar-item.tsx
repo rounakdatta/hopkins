@@ -6,6 +6,7 @@ import type { TodayView } from "../shared/model";
 import { todayWatch } from "../shared/rpc";
 import { tabular } from "./theme";
 import { needsYou } from "./words";
+import { FocusReport } from "./focus-report";
 
 /**
  * "hopkins" in the sidebar, with the number of things that need you: the same count the Today
@@ -42,5 +43,10 @@ export function SidebarItem(props: PluginSidebarItemProps) {
 
   // Lit on every tab of the screen, Runs included. A fresh `at` on every press, so a press always
   // brings Day back, whichever tab is showing.
-  return <SidebarRow id="today" icon="Bell" label="hopkins" active={props.currentScreen?.screenId === "today"} onPress={() => props.openScreen({ screenId: "today", params: { at: String(Date.now()) } })} trailing={trailing} />;
+  return (
+    <>
+      <SidebarRow id="today" icon="Bell" label="hopkins" active={props.currentScreen?.screenId === "today"} onPress={() => props.openScreen({ screenId: "today", params: { at: String(Date.now()) } })} trailing={trailing} />
+      <FocusReport />
+    </>
+  );
 }
