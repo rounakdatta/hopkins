@@ -2,7 +2,7 @@
 
 **A Paseo plugin that remembers what you asked to be reminded of, and brings it back at the right moment, in one conversation you can reply to.**
 
-![The Today screen as a desk: check-ins waiting on the table, three tasks in the machine, and what got done today in the basket](assets/01-desk.png)
+![The Today screen as a desk: check-ins and a run's question waiting on the table, two long runs in the machine, and what got done today in the basket](assets/01-desk.png)
 
 Say *"remind me to call Ma on Sunday at 10"* to any agent in [Paseo](https://paseo.sh). On Sunday at 10 a conversation called **hopkins** says *"Call Ma. You'd said Sunday morning."*, and your phone buzzes. Answer right there: *"done"*, *"snooze an hour"*, *"move it to 6"*.
 
@@ -13,7 +13,7 @@ hopkins is built around a few rules:
 - **It asks once instead of guessing.** *"remind me to renew the passport"* gets *"Saturday at 11, or Monday at 9?"*. A date and a time make a reminder far more likely to work than a vague "later".
 - **It never loses a reminder.** Reminders that fall due while Paseo is down arrive when it's back, marked late. A busy conversation is never interrupted. Two reminders in a row both buzz.
 - **It speaks briefly, and rarely.** Each message leads with the point and fits in a phone notification. Important reminders ping once more if you haven't seen them; nothing else nags.
-- **You can always see what it has scheduled, and what got done.** The **Today** screen is a desk: what's waiting on you and what's coming lie on the table, what hopkins is working on turns in the machine, and what got done lands in the basket. Week and Month show the same across more days.
+- **You can always see what it has scheduled, and what got done.** The **Today** screen is a desk: what's waiting on you and what's coming lie on the table, what hopkins is working on turns in the machine, and what got done lands in the basket. Week and Month show the same across more days, and **Runs** lists every run hopkins started, what needs you first.
 
 ## How it works
 
@@ -23,13 +23,13 @@ any agent (Claude, Codex, OpenCode …)
 hopkins plugin (inside the Paseo daemon)
   ├─ store       plain JSON in the daemon's data folder, written atomically
   ├─ scheduler   checks every 15 s; catches up after downtime
-  ├─ tasks       starts an agent at the time you gave, follows it, reads its report
+  ├─ tasks       starts an agent at the time you gave, watches it as long as it works, reads its report
   ├─ conditions  a daily read-only check behind reminders that stop by themselves
   └─ delivery    writes the reminder into the hopkins conversation → Paseo pushes it
 hopkins conversation   one agent that turns due reminders into short messages
                        and handles your replies
 Today screen           a desk: the table (what needs you, what's coming, Noticed) · the machine
-                       (what's running) · the basket (what got done) · Day, Week and Month;
+                       (what's running) · the basket (what got done) · Day, Week, Month and Runs;
                        the sidebar badge counts what needs you
 ```
 
@@ -128,9 +128,10 @@ Checks a task can name besides `gpg`, `net:` and `file:` live in `checks.json` i
 
 ## Privacy
 
-- **Reminders stay on your machine,** in `$PASEO_HOME/plugin-data/hopkins/`: files `0600`, folder `0700`. Text leaves the machine in two places only:
-  - the hopkins conversation's model sees the reminders it writes about;
-  - with noticing on, the model you configure sees what you typed in the conversations it reads.
+- **Reminders stay on your machine,** in `$PASEO_HOME/plugin-data/hopkins/`: files `0600`, folder `0700`. Text leaves the machine only through the models you chose:
+  - the hopkins conversation's model sees the reminders it writes about, and a task's agent sees its brief;
+  - with a model key set, that model sees what noticing reads (what you typed), the one-time import's excerpts, and a failed task's description, the start of its brief and the failure (to decide a retry).
+- **Watching runs only reads.** hopkins reads the times of a Claude Code run's session files and the last part of its own, a progress file or repository the task names (`git log -1`), and the host's load and memory. A task's checks run before it starts: `gpg` asks the local GPG agent, `net:<url>` sends a HEAD request to that address, and checks of your own run the shell commands you wrote into `checks.json` on the host.
 - **Logs never contain reminder text.** Paseo copies plugin output into the daemon log, so hopkins logs only ids, counts and states. The event journal records transitions, not content.
 - **Tasks act for you, and only when you asked.** A task's agent runs at the time you gave, in your usual setup and permission mode, from the brief written when you asked. It is told to stop and ask before anything that costs money, needs a code, or does not match, and hopkins never reports a task done unless its agent said so. Checks behind "until" reminders are read-only.
 - **The hopkins conversation runs in a normal permission mode.** Only its own reminder tools are pre-approved. Reminder text and titles are treated as data, so even a planted instruction would have to ask before touching a shell or a file.

@@ -103,3 +103,14 @@ grep -o 'fake-[0-9a-f]\{12\}' ~/.cache/hk-supervisor/home/agents/*/<agentId>.jso
 ## Before an upgrade: what will the first start do?
 
 `npx tsx scripts/sim/first-start.mts` runs this checkout's task supervisor once against a **copy** of the real store (`$PASEO_HOME`, default `~/.paseo`), as after a pod restart: every agent unloaded and read from its stored record and transcript, 90 simulated minutes. It prints every message it would send into a run, every agent it would start, everything it would tell, and every task whose state or label changes. Nothing reaches Paseo or the user, and the copy is deleted afterwards. On 27 Nov 2026, against 105 live tasks, 0.5.0 would send one resume note into each run a restart cuts off, and relabel the old "still going after 90 minutes" failures with the truth, and nothing else.
+
+## The listing's screenshots
+
+The plugin page's images (`assets/`, listed in `paseo-plugin.json`) are shot here, with sample data only: the preview's fortnight of life plus `SEED_SET=listing`. Pick a time zone where it is midday.
+
+```sh
+./daemon.sh start && ./paseo.sh plugin add "$PWD/fake-provider"
+SEED=1 SEED_LIFE=1 SEED_DESK=1 SEED_SCENE=1 SEED_SET=listing SIM_TZ=Europe/London THREAD_MODEL=fakeagent/fake ./install-hopkins.sh
+```
+
+Two minutes later the runs are at work, one asks its question and the check-ins are due. The seed presets the long runs' earlier hours, so their cards say *3h 12m in*; for Runs' *since* to agree, move each running task's `startedAt` (and its last `runs[]` entry's) back by its `workedMs` in `state.json` while hopkins is out (`./paseo.sh plugin remove hopkins`), then run `install-hopkins.sh` again with the same `SIM_TZ` and `THREAD_MODEL` and no `SEED`. Shoot with `HOPKINS_PREVIEW_DIR=~/.cache/hk-supervisor HOPKINS_PREVIEW_PORT=7797 node ../preview/shoot.mjs`: desktop 1440×900, phone 390×844 (`SCROLL=575` brings the runs into view), `OPEN="Runs|Finished  2"` for Runs with its finished runs, `OPEN="<a run's task>"` to pick its card up. Each image is framed at 1600×1000 (the shot at 1440×900; phones at 416×900, side by side).

@@ -21,15 +21,15 @@ hopkins is a reminders companion for Paseo. Tell any agent "remind me to call th
 
 ## The Today screen
 
-A sidebar item opens Today, laid out as a desk:
+hopkins has one row in the sidebar. It opens Today, laid out as a desk:
 
 - a headline that says what needs you and what comes next;
-- the table: what's waiting on you, answerable right on its card, what's coming, and the Noticed pile, which you review one item at a time with undo;
-- the machine: what hopkins is working on right now, each task on its own coloured card;
+- the table: what's waiting on you, answerable right on its card (a check-in, or a run's question: Yes, No or a few words), what's coming, and the Noticed pile, which you review one item at a time with undo;
+- the machine: the runs at work, each on its own coloured card that says how long it has worked, when it last showed life and its phase;
 - the basket: what got done today, each card with how it went and, for a task, what its run cost in tokens;
 - your Rhythms.
 
-Tap a card to pick it up and see everything about it. Week and Month show how much got done, is running and is coming across more days, and what each day's tasks cost. Today follows a task as it changes: answer a task in its run and it leaves Needs you at once. The sidebar badge counts what needs you.
+Tap a card to pick it up and see everything about it; a run's card can pause, nudge or stop it. Week and Month show how much got done, is running and is coming across more days, and what each day's tasks cost. Runs lists every run hopkins started: what needs you first, then what is working, then the finished ones by day. Today follows a task as it changes: answer a task in its run and it leaves Needs you at once. The sidebar badge counts what needs you.
 
 ## Setup
 
@@ -49,11 +49,15 @@ Tap a card to pick it up and see everything about it. Week and Month show how mu
   - hopkins runs an MCP server on localhost, protected by a token in a file only you can read.
   - It adds a small stdio bridge to new Claude Code, Codex and OpenCode sessions, so they can set and change reminders. The bridge is a script hopkins writes into its data folder.
 - **Tasks.** They start agents (tabs in the folder's workspace) with the provider, mode and folder in your settings. Those agents act with the permissions that mode grants, so choose a mode you trust for unattended work.
+  - hopkins writes into a run only to carry it on: a note when it picks the run up again after a restart, a crash, a usage limit or a sign-in; one question when the run stops without its report; and your answers and nudges.
+  - It archives a done task's run tabs a minute after the report reaches you, and finished runs after 14 days (both are settings). Paseo keeps them; nothing is deleted.
+- **Watching runs.** To tell how a run is doing, hopkins only reads: the times of a Claude Code run's session files under `~/.claude/projects` (its own and its subagents') and the last part of its own; a progress file the task names; the newest commit of a repository the task names (`git log -1`); and the host's load and free memory.
+- **Checks before a task starts.** A task can name what it needs. `gpg` asks the local GPG agent whether a key is unlocked (`gpg-connect-agent`), `net:<url>` sends a HEAD request to that address, and `file:<path>` looks whether it exists. Checks of your own are shell commands you write into `checks.json` in hopkins's data folder on the host; settings, which any connected app can change, never hold commands.
 - **The model API.** These are the only things hopkins sends to it:
   - **Noticing:** the text you typed in a conversation since hopkins last read it, plus the agent's last reply.
   - **The one-time history import:** excerpts of your past Claude Code conversations and the memory notes under `~/.claude/projects`.
   - **Retry decisions:** the task's description, the start of its brief, and the failure.
-- **Connections.** hopkins itself connects only to the Paseo daemon, its own localhost MCP server and, when a key is set, the model API. It does not download or install software.
+- **Connections.** hopkins itself connects only to the Paseo daemon, its own localhost MCP server, the model API when a key is set, and the addresses tasks name in `net:` checks. It does not download or install software.
 
 ## Limitations
 

@@ -5,6 +5,7 @@
 // PLAYWRIGHT_CORE: a directory whose node_modules has playwright-core (default: this repo).
 // CHROME: a Chrome/Chromium binary (default: google-chrome on PATH).
 // CLIP="x,y,w,h": save only that region.
+// SCROLL=<px>: scroll down that far first. OPEN="Week|Runs": the labels to tap, in order (mode open).
 
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -88,6 +89,12 @@ if (mode === "thread") {
   }
 }
 
+// A phone's Today is longer than its screen: SCROLL shows a part further down.
+if (process.env.SCROLL) {
+  await page.mouse.move(width / 2, height / 2);
+  await page.mouse.wheel(0, Number(process.env.SCROLL));
+  await page.waitForTimeout(800);
+}
 const clip = process.env.CLIP ? (([x, y, cw, ch]) => ({ x, y, width: cw, height: ch }))(process.env.CLIP.split(",").map(Number)) : undefined;
 await page.screenshot({ path: path.join(out, `${name}.png`), fullPage: !clip, ...(clip ? { clip } : {}) });
 fs.writeFileSync(path.join(out, `${name}.txt`), await page.evaluate(() => document.body.innerText));
