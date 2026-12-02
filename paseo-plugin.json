@@ -15,7 +15,8 @@
     "assets/04-picked-up.png",
     "assets/05-conversation.png",
     "assets/06-phone.png",
-    "assets/07-noticed.png"
+    "assets/07-noticed.png",
+    "assets/08-runs.png"
   ],
   "requirements": {
     "paseo": ">=0.16.1"

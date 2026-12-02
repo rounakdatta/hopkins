@@ -48,11 +48,12 @@ const mood = set({ text: "mood check-in", when: "9:30pm", repeat: "daily", ask: 
 
 // What happened each day, oldest first; null is a day nobody answered. SEED_SCENE=1 answers
 // yesterday too, and brings today's fruit and mood check-ins forward to a couple of minutes from
-// now, so the cards in the conversation show a fortnight of record (for listing screenshots).
+// now, so the cards in the conversation show a fortnight of record (for listing screenshots); it
+// answers today's vitamins, so Needs you has room for a run's question.
 const scene = process.env.SEED_SCENE === "1";
 const plan: Record<string, (string | number | null)[]> = {
   [fruit.id]: ["yes", "yes", "no", "yes", "yes", null, "yes", "yes", "yes", "no", "yes", "yes", "yes", scene ? "yes" : null],
-  [vitamins.id]: ["yes", "yes", "yes", "yes", "no", "yes", "yes", "yes", "yes", "yes", "no", "yes", "yes", "yes"],
+  [vitamins.id]: ["yes", "yes", "yes", "yes", "no", "yes", "yes", "yes", "yes", "yes", "no", "yes", "yes", "yes", ...(scene ? ["yes"] : [])],
   [stretch.id]: ["yes", "no", "yes", "yes", "yes", "yes", "no", "yes", "yes", "yes", "yes", "yes", "yes", "yes"],
   [mood.id]: [62, 70, 45, 30, 55, 72, 80, 68, 50, 38, 65, 75, 82, scene ? 70 : null],
 };
