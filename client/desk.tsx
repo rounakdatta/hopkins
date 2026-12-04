@@ -136,7 +136,13 @@ function Table(props: DeskProps) {
             </Text>
             {group.cards.map((card) => (
               <Paper key={card.key} cardKey={card.key} label={cardLabel(card)} colors={colors} padding={12}>
-                {card.entry.kind === "reminder" ? <ComingFace colors={colors} kind="reminder" item={card.entry.item} /> : <ComingFace colors={colors} kind="task" task={card.entry.task} />}
+                {card.entry.kind === "reminder" ? (
+                  <ComingFace colors={colors} kind="reminder" item={card.entry.item} />
+                ) : card.entry.kind === "task" ? (
+                  <ComingFace colors={colors} kind="task" task={card.entry.task} />
+                ) : (
+                  <ComingFace colors={colors} kind="series" series={card.entry.series} />
+                )}
               </Paper>
             ))}
           </View>

@@ -10,7 +10,7 @@ import { Icon, ScrollView, SettingsCard, SettingsSelect, SettingsSwitch, useToas
 import type { TodayItem, TodayView } from "../shared/model";
 import { actRpc, recapsRpc, todayWatch } from "../shared/rpc";
 import type { CheckinBrief } from "../shared/checkin";
-import { BasketDetails, MachineDetails, ReminderDetails, TaskDetails, type Act } from "./cards";
+import { BasketDetails, MachineDetails, ReminderDetails, SeriesDetails, TaskDetails, type Act } from "./cards";
 import { Record } from "./checkin";
 import { DayDesk, modeFor } from "./desk";
 import { Button, Card, Fold, Rows, Section, Spinner, type } from "./kit";
@@ -250,8 +250,10 @@ function Lifted(props: { liftKey: string; view: TodayView; desk: Desk; colors: C
     case "table":
       return shown.entry.kind === "reminder" ? (
         <ReminderDetails item={shown.entry.item} colors={colors} busy={props.busy === shown.entry.item.id} act={props.act} snoozeOptions={view.snoozeOptions} waiting={false} onDone={props.onDone} />
-      ) : (
+      ) : shown.entry.kind === "task" ? (
         <TaskDetails task={shown.entry.task} colors={colors} openAgent={props.openAgent} onDone={props.onDone} />
+      ) : (
+        <SeriesDetails series={shown.entry.series} colors={colors} openAgent={props.openAgent} onDone={props.onDone} />
       );
     case "machine":
       return (

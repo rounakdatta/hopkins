@@ -4,7 +4,7 @@
 
 import { answerLabel } from "../shared/checkin";
 import type { BasketEntry, MachineItem, TodayItem, TodayView } from "../shared/model";
-import { said, upcoming, type TaskItem, type Upcoming } from "./words";
+import { pausedEntry, said, upcoming, type TaskItem, type Upcoming } from "./words";
 
 export type Place = "hand" | "table" | "machine" | "basket";
 
@@ -36,7 +36,7 @@ export function deskOf(view: TodayView): Desk {
       ...view.waiting.map((item): HandCard => ({ key: `r:${item.id}`, place: "hand", kind: "reminder", item })),
       ...view.tasks.filter(urgent).map((task): HandCard => ({ key: `t:${task.id}`, place: "hand", kind: "task", task })),
     ],
-    table: upcoming(view).map((entry) => ({ key: entry.kind === "reminder" ? `r:${entry.item.id}` : `t:${entry.task.id}`, place: "table", entry })),
+    table: upcoming(view).map((entry) => ({ key: entry.kind === "reminder" ? `r:${entry.item.id}` : entry.kind === "task" ? `t:${entry.task.id}` : `s:${entry.series.id}`, place: "table", entry })),
     machine: (view.machine ?? []).map((item) => ({ key: item.key, place: "machine", item })),
     basket: (view.basket ?? []).map((entry) => ({ key: entry.key, place: "basket", from: entry.from, entry })),
   };
@@ -120,7 +120,11 @@ export function outcomeLine(entry: BasketEntry): string | null {
     case "answered":
       return entry.answer !== null && entry.answer !== undefined ? answerLabel(entry.answer) : null;
     case "done":
-      if (entry.kind === "task") return entry.detail ? clip(firstSentence(entry.detail), 160) : null;
+      if (entry.kind === "task") {
+        const line = entry.detail ? clip(firstSentence(entry.detail), 160) : null;
+        const runs = entry.series?.runs.length ?? 1;
+        return runs > 1 ? `${runs} runs today · last: ${line ?? "done"}` : line;
+      }
       return entry.repeat ? "Done for this time" : null;
     case "held":
       return "It held, so it stopped by itself";
@@ -177,8 +181,8 @@ export function priceTag(usd: number | null | undefined): { label: string; exact
 export function machineLine(view: TodayView): { title: string; detail: string | null } {
   const items = view.machine ?? [];
   if (items.length === 0) {
-    // What it will run next by itself: a paused run waits for them, so it is never "next".
-    const next = upcoming(view).find((e) => e.kind === "task" && e.task.live?.state !== "paused");
+    // What it will run next by itself: a paused run (or series) waits for them, so it is never "next".
+    const next = upcoming(view).find((e) => (e.kind === "task" || e.kind === "series") && !pausedEntry(e));
     return { title: "Idle", detail: next ? `Next: ${said(next)}.` : null };
   }
   if (items.length === 1) return { title: "Working on one thing", detail: null };
