@@ -47,7 +47,30 @@ describe("the Lyric refresh as one recurring task, on a fast clock", () => {
     await sim.run(14 * HOUR); // to 3am on the 5th
     expect(starts()).toEqual(["12-04 16:00", "12-05 01:00"]);
     expect(sim.book.get(id)!.skips.map((k) => [at(k.at), k.why])).toEqual([["12-04 21:00", "the previous run was still going"]]);
+    expect(sim.notes.filter((n) => n.includes("skipped"))).toEqual([`"${TEXT}": skipped the 9pm run: the previous run was still going. Next run tomorrow 1am.`]);
     expect(sim.maxAliveSameTask).toBe(1);
+  }, 120_000);
+
+  it("'Try again' or Resume on an earlier run while another run of the series works: refused, never two at once", async () => {
+    const fail: Step[] = [{ work: 2 * MIN }, { say: 'x\n<hopkins-report status="failed" retry="no">\nLyric auth: the SSO page was down.\n</hopkins-report>' }];
+    const long: Step[] = [{ work: 30 * MIN, every: 30_000 }, { report: "done", text: "Lyric auth: all healthy" }];
+    const { sim, runs } = lyricSim([fail, long]);
+    await sim.run(8 * HOUR + 5 * MIN); // 21:05: the 4pm run failed; the 9pm run works
+    const four = runs().find((t) => at(t.series!.at) === "12-04 16:00")!;
+    expect(four.state).toBe("failed");
+    const r = await sim.runner.runNow(four.id);
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("is still going (the 9pm run)");
+    await sim.run(30 * MIN);
+    expect(sim.maxAliveSameTask).toBe(1);
+  }, 120_000);
+
+  it("quiet when healthy, after a retry was told: the outcome is told too", async () => {
+    const soon: Step[] = [{ work: 2 * MIN }, { say: 'x\n<hopkins-report status="failed" retry="in 20m">\nLyric auth: the SSO page was down.\n</hopkins-report>' }];
+    const { sim } = lyricSim([soon, healthy], { quiet: "Lyric auth: all healthy" });
+    await sim.run(3 * HOUR + 40 * MIN); // 16:40: failed, retry notice told, retried at 16:22, healthy
+    expect(sim.told.map((t) => t.state)).toEqual(["scheduled", "done"]);
+    expect(sim.quieted).toHaveLength(0);
   }, 120_000);
 
   it("hopkins restarts in the middle of a run: it loses and duplicates nothing", async () => {

@@ -69,7 +69,15 @@ Opt-in per series, off by default: `quiet: "Lyric auth: all healthy"` (a report 
 
 ## Store and rollback
 
-`series` is a new top-level key. Unknown keys and fields are kept by every release since 0.5 (the state and task schemas are loose), so an older hopkins loads and saves the file without losing the series or the runs' links; it simply starts no new runs for a series (runs already made run as ordinary tasks). A series this release cannot read (a later release's) is kept aside as it was, never dropped. Ended and cancelled series are kept (the last 50) so Runs and the list can name them; their runs are tasks and follow the tasks' own retention.
+`series` is a new top-level key. Unknown keys and fields are kept by every release since 0.5 (the state and task schemas are loose), so an older hopkins loads and saves the file without losing the series or the runs' links. A series this release cannot read (a later release's) is kept aside as it was, never dropped. Ended and cancelled series are kept (the last 50) so Runs and the list can name them; their runs are tasks and follow the tasks' own retention.
+
+## The backstop
+
+An older hopkins starts no runs for a series. On a host where a restart brings back the image's version (a live upgrade that the image does not carry yet), a series would simply stop, silently. So each live series keeps one **backstop**: a dormant one-off task at its next time (`task.dormant = {series}`), named *… (backstop)*.
+
+- This release never sees it: the store keeps it out of the task list and writes it into the file's tasks, so nothing shows, counts or starts it. It moves with the series' next time, and goes when the series pauses, ends or is cancelled.
+- An older hopkins finds an ordinary scheduled task and runs it at that time. Its brief says: do this run's job (the series' brief follows), keep the schedule going as one-off tasks *… (backstop)* for the next 72 hours (or the next three times, for one that runs less often than daily), each with the same brief, and say that hopkins fell back to one-off tasks.
+- Back on a release that runs series, those one-offs (found by the backstop's words and the series' id) are cancelled, the times the older one already ran count as done (never run twice), and the series goes on: one schedule, never two.
 
 ## Tests
 

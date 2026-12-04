@@ -77,12 +77,15 @@ function dormantTask(t: Task): boolean {
 
 /** The same for recurring tasks: one this release cannot read is kept aside as it was, never lost. */
 function splitSeries(raw: unknown): { raw: unknown; aside: unknown[] } {
-  if (!raw || typeof raw !== "object" || !Array.isArray((raw as { series?: unknown }).series)) return { raw, aside: [] };
+  if (!raw || typeof raw !== "object") return { raw, aside: [] };
+  if (!Array.isArray((raw as { series?: unknown }).series)) raw = { ...(raw as object), series: [] };
   const keep: unknown[] = [];
   const aside: unknown[] = [];
-  for (const x of (raw as { series: unknown[] }).series) (SeriesSchema.safeParse(x).success ? keep : aside).push(x);
+  // Those set aside before are read again too: one a later release wrote may read now.
   const earlier = (raw as { seriesAside?: unknown }).seriesAside;
-  return { raw: { ...(raw as object), series: keep }, aside: [...(Array.isArray(earlier) ? earlier : []), ...aside] };
+  const all = [...(raw as { series: unknown[] }).series, ...(Array.isArray(earlier) ? earlier : [])];
+  for (const x of all) (SeriesSchema.safeParse(x).success ? keep : aside).push(x);
+  return { raw: { ...(raw as object), series: keep }, aside };
 }
 
 const STATE_FILE = "state.json";

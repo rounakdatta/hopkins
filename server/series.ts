@@ -27,6 +27,7 @@ import { errorText } from "./log";
 import { newId, type Clock, type Reminders, type Result } from "./reminders";
 import type { Store } from "./store";
 import { isOpen, type CreateTaskInput, type Tasks } from "./tasks";
+import { runName } from "./series-view";
 
 /** How late a run may still start after hopkins was offline at its time, unless the series says. */
 export const DEFAULT_GRACE_MINUTES = 90;
@@ -101,6 +102,8 @@ export class SeriesBook {
     private readonly config: () => Config,
     private readonly log: Logger,
     private readonly makeId: (prefix: string) => string = newId,
+    /** Tells the user something about a series that is news but not a run's outcome (a time it skipped). */
+    private readonly tell: (text: string, now: number) => void = () => {},
   ) {}
 
   get(id: string): Series | undefined {
@@ -135,7 +138,7 @@ export class SeriesBook {
   /** The next `n` times it will run (fewer when it ends). */
   preview(s: Series, n: number, after = this.clock.now()): number[] {
     const anchor = parseLocalIso(s.anchor);
-    if (!anchor || (s.state !== "active" && s.state !== "paused")) return [];
+    if (!anchor || s.state !== "active") return [];
     const from = Math.max(after, s.doneUpTo);
     const left = s.repeat.count !== undefined ? Math.max(0, s.repeat.count - s.runs) : Infinity;
     return upcomingTimes(anchor, s.repeat as TaskRepeat, from, s.tz, n, left);
@@ -212,6 +215,7 @@ export class SeriesBook {
     }
     // The same series asked for again (same words, same rule) is the one that exists: never a second copy.
     const same = this.store.series().find((s) => (s.state === "active" || s.state === "paused") && s.text === base.text && s.scope === scope && sameRule(s.repeat as TaskRepeat, repeat));
+    if (same?.state === "paused") return { ok: false, error: `that recurring task already exists and is paused (${same.id}): resume it (action resume, id ${same.id}) instead of making another` };
     if (same) {
       const next = this.preview(same, 10, now);
       return { ok: true, series: same, duplicate: true, next, confirmation: `Already set: ${same.text}, ${this.words(same).full}${same.nextAt ? `, next ${this.when(same.nextAt, now)}` : ""}. Nothing was added.` };
@@ -269,6 +273,8 @@ export class SeriesBook {
       if (t.retry) {
         this.store.putTask({ ...t, state: "failed", retry: undefined, finishedAt: now, updatedAt: now, error: t.error ?? "its retry did not run: hopkins was offline at the time" });
         this.store.event("series-retry-dropped", { id: t.id, series: t.series.id });
+        const next = s?.state === "active" && s.nextAt ? `; the next run is ${this.when(s.nextAt, now)}` : "";
+        this.tell(`"${t.text}": the retry of ${runName(t.series.at, this.config(), now)} did not run (hopkins was offline then)${next}.`, now);
       } else if (t.attempts === 0) {
         this.store.removeTask(t.id);
         if (s) this.store.putSeries({ ...s, skips: withSkip(s.skips, { at: t.series.at, why: "hopkins was offline then" }), updatedAt: now });
@@ -289,8 +295,8 @@ export class SeriesBook {
     }
     for (const s of this.store.series()) {
       try {
-        if (this.backstop(s, now)) changed = true;
-        if (s.state === "active" && this.takeBack(s, now)) changed = true;
+        if (this.backstop(this.store.getSeries(s.id) ?? s, now)) changed = true;
+        if (this.takeBack(s, now)) changed = true;
       } catch (err) {
         this.log.warn("a recurring task's backstop could not be kept", { series: s.id, error: errorText(err) });
       }
@@ -348,9 +354,10 @@ export class SeriesBook {
   private caughtUpByOlder(s: Series, now: number): boolean {
     let latest = s.doneUpTo;
     for (const t of this.store.tasks()) {
-      if (t.series || t.state === "scheduled") continue;
-      const mine = t.dormant?.series === s.id || (t.instructions.startsWith(BACKSTOP_HEAD) && t.instructions.includes(`(series ${s.id})`));
-      if (mine && t.dueAt > latest && t.dueAt <= now) latest = t.dueAt;
+      // Only a run that really went (an agent was started for it): one called off (by takeBack, or
+      // by them) did not run, so its time is the series' to run.
+      if (t.series || t.state === "scheduled" || !((t.attempts ?? 0) > 0 || t.agentId)) continue;
+      if (this.fallbackOf(t, s) && t.dueAt > latest && t.dueAt <= now) latest = t.dueAt;
     }
     if (latest === s.doneUpTo) return false;
     const anchor = parseLocalIso(s.anchor);
@@ -360,12 +367,21 @@ export class SeriesBook {
     return true;
   }
 
+  /**
+   * Whether a task is this series' fallback: its backstop, or a one-off an older hopkins's run made
+   * from it (by the name it was told to give, or the series' mark in the brief it was told to copy).
+   */
+  private fallbackOf(t: Task, s: Series): boolean {
+    return t.dormant?.series === s.id || t.text === `${s.text} (backstop)` || (t.instructions.includes(BACKSTOP_HEAD) && t.instructions.includes(`(series ${s.id})`));
+  }
+
   /** One-offs an older hopkins made from a backstop while it ran: this release runs the series again, so they are called off. */
   private takeBack(s: Series, now: number): boolean {
     let n = 0;
     for (const t of this.store.tasks()) {
-      if (t.series || t.state !== "scheduled" || t.agentId || t.hold || (t.attempts ?? 0) > 0) continue;
-      if (!t.instructions.startsWith(BACKSTOP_HEAD) || !t.instructions.includes(`(series ${s.id})`)) continue;
+      // Not started yet (waiting for its time, or queued for room): a run already going is left to finish.
+      if (t.series || t.state !== "scheduled" || t.agentId || t.hold?.agentId || (t.attempts ?? 0) > 0) continue;
+      if (!this.fallbackOf(t, s)) continue;
       this.store.putTask({ ...t, state: "cancelled", finishedAt: now, updatedAt: now, error: "hopkins runs the recurring task again" });
       this.store.event("series-took-back", { id: s.id, task: t.id });
       n++;
@@ -417,6 +433,16 @@ export class SeriesBook {
       }
     }
     const next = repeat.count !== undefined && runs >= repeat.count ? null : caughtUp ? nextTaskOccurrence(anchor, repeat, latest, s.tz) : t;
+    // A time it did not run is news once in a row: the first skip since its last run started is told
+    // (with why); the ones after it only show on its row, until a run goes again.
+    if (skips.length > s.skips.length || (skips.length === s.skips.length && skips.at(-1) !== s.skips.at(-1))) {
+      const lastRunAt = Math.max(0, ...this.runsOf(s.id).map((r) => r.series!.at));
+      const before = s.skips.at(-1);
+      if (!before || before.at < lastRunAt) {
+        const k = skips.at(-1)!;
+        this.tell(`"${s.text}": skipped ${runName(k.at, this.config(), now)}${k.count && k.count > 1 ? ` and ${k.count - 1} more` : ""}: ${k.why}.${s.state === "active" && next !== null ? ` Next run ${this.when(next, now)}.` : ""}`, now);
+      }
+    }
     const ended = next === null;
     const updated: Series = {
       ...s,
@@ -441,8 +467,10 @@ export class SeriesBook {
   /** The task for one time of the series: an ordinary task, linked to it. */
   private occurrence(s: Series, at: number, now: number): Task {
     const late = now - at > LATE_MS;
-    // An id no task has (a run's id must never stand for two runs, whatever made the ids).
-    let id = this.makeId("t");
+    // Its id comes from the series and its minute, so two hopkins processes that ever made the same run
+    // would make the same task (and Paseo's start key, which carries it, one agent). An id taken
+    // already (an extra run in the same minute) gets a fresh one: one id, one run.
+    let id = `t_${s.id.slice(2)}${Math.floor(at / 60_000).toString(36)}`;
     for (let i = 0; this.store.getTask(id) && i < 1_000; i++) id = this.makeId("t");
     return {
       id,
@@ -535,12 +563,20 @@ export class SeriesBook {
     if (going) return { ok: false, error: `${goingWhy(going).replace(/^the previous run/, "a run")}: open it, or wait for it to finish` };
     for (const r of this.runsOf(id).filter((x) => flightOf(x) === "retry")) this.store.putTask({ ...r, state: "failed", retry: undefined, finishedAt: now, updatedAt: now });
     const task = this.occurrence(s, now, now);
-    const updated: Series = { ...s, runs: s.runs + 1, updatedAt: now };
+    // An extra run: the schedule (and its count) stays as it is.
+    const updated: Series = { ...s, updatedAt: now };
     this.store.putTask(task);
     this.store.putSeries(updated);
     this.store.save();
     this.store.event("series-run-now", { id, task: task.id });
     return { ok: true, series: updated, task, message: `Starting now: ${s.text} (an extra run; the schedule stays as it is${s.nextAt && s.state === "active" ? `, next ${this.when(s.nextAt, now)}` : ""}).` };
+  }
+
+  /** Another run of the same series still going: why this one may not start now (single flight), else null. */
+  busyBeside(task: Task): string | null {
+    if (!task.series) return null;
+    const going = this.runsOf(task.series.id).find((t) => t.id !== task.id && flightOf(t) === "going");
+    return going ? `Another run of "${task.text}" is still going (${runName(going.series!.at, this.config(), this.clock.now())}): open it, or wait for it to finish.` : null;
   }
 
   /** The time of a series' next run, for a retry that must not land on or after it. */
@@ -565,6 +601,9 @@ export class SeriesBook {
   /** Whether this outcome of a run is quiet: done, its series asks for quiet, and its report matches. */
   isQuiet(task: Task): boolean {
     if (!task.series || task.state !== "done" || task.unreported) return false;
+    // A run they heard about (a retry notice, a question, a stall, a long wait), or answered, ends
+    // with its outcome told: the story they were told gets its end.
+    if (task.told !== undefined || task.tries?.length || task.answer) return false;
     const s = this.store.getSeries(task.series.id);
     return quietMatch(s?.quiet, task.report);
   }

@@ -348,6 +348,8 @@ export const TaskSchema = z.looseObject({
    * series, finds as an ordinary task and runs. See server/series.ts.
    */
   dormant: z.object({ series: z.string() }).optional().catch(undefined),
+  /** When hopkins last told the user about this task (an outcome, a retry, a stall, a long wait): a run talked about is never kept quiet. */
+  told: z.number().optional().catch(undefined),
 });
 export type Task = z.infer<typeof TaskSchema>;
 

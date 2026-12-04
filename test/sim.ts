@@ -143,7 +143,7 @@ export class Sim {
   /** hopkins's task side over the current store: what a plugin start builds. */
   private wire(): [Tasks, TaskRunner, TabCloser, SeriesBook] {
     const tasks = new Tasks(this.env.store, this.env.reminders, this.env.clock, this.env.config);
-    const book = new SeriesBook(this.env.store, tasks, this.env.reminders, this.env.clock, this.env.config, silentLogger, idFactory());
+    const book = new SeriesBook(this.env.store, tasks, this.env.reminders, this.env.clock, this.env.config, silentLogger, idFactory(), (text) => void this.notes.push(text));
     const reporter: TaskReporter = {
       report: (t, _now, retryAt) => {
         if (retryAt === undefined && book.isQuiet(t)) {

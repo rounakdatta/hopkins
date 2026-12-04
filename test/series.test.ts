@@ -560,5 +560,103 @@ describe("the backstop: if an older hopkins comes back, the series does not sile
     // The 4pm job was done by the older hopkins: not run again; the series goes on at 9pm.
     expect(store.tasks().filter((t) => t.series?.id === s.id)).toHaveLength(0);
     expect(book.get(s.id)).toMatchObject({ doneUpTo: ist("2026-12-04T16:00"), nextAt: ist("2026-12-04T21:00") });
+    // ...and the times of the one-offs it called off are the series' to run: 9pm and 1am both run (review P0).
+    for (let t = ist("2026-12-04T16:30"); t <= ist("2026-12-05T01:05"); t += 15_000) {
+      w.env.clock.t = t;
+      book.tick(t);
+      // As the runner would: each run starts and finishes.
+      for (const r of store.tasks()) if (r.series?.id === s.id && r.state === "scheduled") store.putTask({ ...r, state: "done", attempts: 1, agentId: `a-${r.id}`, report: "Lyric auth: all healthy", finishedAt: t });
+    }
+    expect(store.tasks().filter((t) => t.series?.id === s.id).map((t) => fmt(t.series!.at))).toEqual(["2026-12-04 21:00", "2026-12-05 01:00"]);
+  });
+});
+
+describe("review fixes", () => {
+  it("a paused series asked for again is not 'already set': it says to resume it", () => {
+    const w = world();
+    const s = w.lyric();
+    w.book.pause(s.id);
+    const again = w.book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
+    expect(again).toMatchObject({ ok: false });
+    expect(!again.ok && again.error).toContain(`resume it (action resume, id ${s.id})`);
+    expect(w.book.preview(w.book.get(s.id)!, 5)).toEqual([]);
+  });
+
+  it("an extra run now does not count toward count; runs never exceed it", () => {
+    const w = world();
+    const r = w.book.create({ text: "count test", instructions: "A harmless test that only reports done.", repeat: { every: "minute", interval: 2, count: 3 }, when: "in 2m" }, w.source, "personal");
+    if (!r.ok) throw new Error(r.error);
+    expect(w.book.runNow(r.series.id).ok).toBe(true);
+    const done = () => {
+      for (const t of w.runs(r.series.id)) if (t.state === "scheduled") w.settle(t, { state: "done", report: "done", finishedAt: w.env.clock.now() });
+    };
+    done();
+    for (let i = 0; i < 6; i++) {
+      w.pass(2 * 60_000);
+      done();
+    }
+    expect(w.book.get(r.series.id)).toMatchObject({ state: "ended", runs: 3, endedWhy: "it ran 3 times" });
+    expect(w.runs(r.series.id)).toHaveLength(4); // 3 on schedule + the extra one
+  });
+
+  it("a run's id comes from its series and its minute (a second process making the same run makes the same task)", () => {
+    const w = world();
+    const s = w.lyric();
+    w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
+    w.book.tick(w.env.clock.now());
+    expect(w.runs(s.id)[0]!.id).toBe(`t_${s.id.slice(2)}${Math.floor(ist("2026-12-04T16:00") / 60_000).toString(36)}`);
+  });
+
+  it("only the first time skipped in a row is told; a dropped retry is told", () => {
+    const told: string[] = [];
+    const w = world();
+    const book = new SeriesBook(w.env.store, w.tasks, w.env.reminders, w.env.clock, w.env.config, silentLogger, idFactory(), (text) => void told.push(text));
+    const r = book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
+    if (!r.ok) throw new Error(r.error);
+    const at = (iso: string) => {
+      w.env.clock.set(new Date(ist(iso)).toISOString());
+      book.tick(w.env.clock.now());
+    };
+    at("2026-12-04T16:00");
+    const [four] = w.runs(r.series.id);
+    w.settle(four!, { state: "running", agentId: "a1", startedAt: ist("2026-12-04T16:00") });
+    at("2026-12-04T21:00");
+    at("2026-12-05T01:00");
+    expect(told).toEqual([`"Lyric accounts auth refresh": skipped the 9pm run: the previous run was still going. Next run tomorrow 1am.`]);
+    // It fails at 1:30am and is set to try again at 2am; hopkins is down until 3:40am: the retry is dropped, and said.
+    w.settle(w.env.store.getTask(four!.id)!, { state: "scheduled", agentId: null, dueAt: ist("2026-12-05T02:00"), retry: { n: 2, of: 3, why: "x", reason: "y" } });
+    at("2026-12-05T03:40");
+    expect(told.at(-1)).toBe(`"Lyric accounts auth refresh": the retry of yesterday's 4pm run did not run (hopkins was offline then); the next run is 6am.`);
+    // A run went again (6am), then 11am is skipped behind it: told again (a new streak).
+    at("2026-12-05T06:00");
+    const six = w.runs(r.series.id).find((t) => t.series!.at === ist("2026-12-05T06:00"))!;
+    w.settle(six, { state: "running", agentId: "a6", startedAt: ist("2026-12-05T06:00") });
+    at("2026-12-05T11:00");
+    expect(told.at(-1)).toBe(`"Lyric accounts auth refresh": skipped the 11am run: the previous run was still going. Next run 4pm.`);
+    expect(told).toHaveLength(3);
+  });
+
+  it("quiet never ends a story they were told: after a retry notice, a question or a stall, the outcome is told", () => {
+    const w = world();
+    const s = w.lyric({ quiet: "Lyric auth: all healthy" });
+    const run = (patch: Partial<Task>) => ({ id: "t_x", series: { id: s.id, at: 0 }, state: "done", report: "Lyric auth: all healthy", ...patch }) as Task;
+    expect(w.book.isQuiet(run({}))).toBe(true);
+    expect(w.book.isQuiet(run({ told: 1 }))).toBe(false);
+    expect(w.book.isQuiet(run({ tries: [{ at: 0, outcome: "failed", why: "x" }] }))).toBe(false);
+    expect(w.book.isQuiet(run({ answer: { text: "123456", at: 0, via: "today", messageId: "m", state: "picked-up" } }))).toBe(false);
+  });
+
+  it("a series set aside as unreadable is read again on the next load", () => {
+    const w = world();
+    w.lyric();
+    const file = path.join(w.env.dir, "state.json");
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    const good = raw.series[0];
+    raw.series = [];
+    raw.seriesAside = [good];
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const store = new Store(w.env.dir, silentLogger);
+    store.load();
+    expect(store.series().map((x) => x.id)).toEqual([good.id]);
   });
 });
