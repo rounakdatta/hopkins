@@ -423,8 +423,11 @@ export const SeriesSchema = z.looseObject({
   source: SourceSchema,
   pausedAt: z.number().optional(),
   endedAt: z.number().optional(),
-  /** Why it ended, in a few words ("it ran 3 times", "its last date passed", "cancelled"). */
+  /** Why it ended, in a few words ("it ran 3 times", "its last date has passed", "cancelled"). */
   endedWhy: z.string().optional(),
+  /** When it last made a run, and when a skip was last told: a skip is told once after each run made. */
+  lastRunAt: z.number().optional(),
+  skipToldAt: z.number().optional(),
 });
 export type Series = z.infer<typeof SeriesSchema>;
 
