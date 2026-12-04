@@ -9,7 +9,7 @@ import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, SettingsCard, SettingsSelect, SettingsSwitch, useToast } from "@getpaseo/plugin/client/ui";
 import type { TodayItem, TodayView } from "../shared/model";
 import { actRpc, recapsRpc } from "../shared/rpc";
-import { latestToday, onToday, TodayFeed, useNoticedList, useTodayStatus } from "./live";
+import { latestToday, NoticedPrefetch, onToday, TodayFeed, useNoticedList, useTodayStatus } from "./live";
 import type { CheckinBrief } from "../shared/checkin";
 import { BasketDetails, MachineDetails, ReminderDetails, SeriesDetails, TaskDetails, type Act } from "./cards";
 import { Record } from "./checkin";
@@ -125,8 +125,6 @@ export function TodayScreen(props: PluginScreenProps) {
   const openDayStable = useCallback((date: string) => lift.current(`day:${date}`), []);
   const onReview = useCallback((startAt: string | null) => setReviewing({ startAt }), []);
   const asideRhythms = view?.rhythms;
-  // Every noticed thing, asked for once Today is on screen: the review opens on it at once.
-  const allNoticed = useNoticedList(host, view ? (view.noticedCount ?? view.noticed.length) : 0, view?.noticedKey ?? String(view?.generatedAt ?? ""));
   const aside = useMemo(() => (mode !== "narrow" && !compact && (asideRhythms ?? []).length > 0 ? <Rhythms rhythms={asideRhythms!} colors={colors} compact /> : undefined), [asideRhythms, colors, mode, compact]);
   // Cards that changed place since the last view travel there (planned before they are painted).
   const before = useRef<Map<string, Place> | null>(null);
@@ -153,25 +151,13 @@ export function TodayScreen(props: PluginScreenProps) {
   // Not loaded is not empty: a calm placeholder until the first view arrives.
   if (!view || !desk) return centred(status === "error" ? problem : <Spinner color={colors.foregroundMuted} large />);
 
+  const noticedCount = view.noticedCount ?? view.noticed.length;
+  const noticedKey = view.noticedKey ?? String(view.generatedAt);
   if (reviewing) {
-    // The whole list (the last one while a newer one loads, so the review keeps its place and its
-    // undo); a spinner before the first arrives; the problem, and the way back, if it cannot be had.
-    if (!allNoticed.items) {
-      return centred(
-        allNoticed.failed ? (
-          <>
-            {problem}
-            <Button colors={colors} tone="secondary" icon="ArrowLeft" label="Back to Today" onPress={() => setReviewing(null)} />
-          </>
-        ) : (
-          <Spinner color={colors.foregroundMuted} large />
-        ),
-      );
-    }
     return (
       <View style={{ flex: 1 }}>
         {feed}
-        <Review items={allNoticed.items} colors={colors} compact={props.layout.compact} snoozeOptions={view.snoozeOptions} startAt={reviewing.startAt} onExit={() => setReviewing(null)} />
+        <ReviewAll host={host} count={noticedCount} listKey={noticedKey} colors={colors} compact={props.layout.compact} snoozeOptions={view.snoozeOptions} startAt={reviewing.startAt} problem={problem} onExit={() => setReviewing(null)} />
       </View>
     );
   }
@@ -195,6 +181,7 @@ export function TodayScreen(props: PluginScreenProps) {
   return (
     <View style={{ flex: 1 }} ref={stage.root as never} onLayout={onLayout}>
       {feed}
+      {noticedCount > 0 ? <NoticedPrefetch host={host} count={noticedCount} listKey={noticedKey} /> : null}
       <StageProvider api={stage.api}>
         {/* A tap on Send (or Yes) while the keyboard is up is the button's: without "handled" Android
             spends the first tap closing the keyboard. */}
@@ -525,4 +512,29 @@ function DailyNotes(props: { recaps: TodayView["recaps"] }) {
       {block("evening", "Evening recap", "What's still open, and tomorrow's first thing.", EVENING, "21:30")}
     </SettingsCard>
   );
+}
+
+/**
+ * The review, over every noticed thing: the last list while a newer one loads (so it keeps its place
+ * and its undo), a spinner before the first arrives, the problem and the way back if it cannot be had.
+ * Only this redraws when the list arrives, not the whole screen.
+ */
+function ReviewAll(props: { host: string; count: number; listKey: string; colors: Colors; compact: boolean; snoozeOptions: TodayView["snoozeOptions"]; startAt: string | null; problem: ReactNode; onExit: () => void }) {
+  const { colors } = props;
+  const list = useNoticedList(props.host, props.count, props.listKey);
+  if (!list.items) {
+    return (
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl, gap: space.l }}>
+        {list.failed ? (
+          <>
+            {props.problem}
+            <Button colors={colors} tone="secondary" icon="ArrowLeft" label="Back to Today" onPress={props.onExit} />
+          </>
+        ) : (
+          <Spinner color={colors.foregroundMuted} large />
+        )}
+      </View>
+    );
+  }
+  return <Review items={list.items} colors={colors} compact={props.compact} snoozeOptions={props.snoozeOptions} startAt={props.startAt} onExit={props.onExit} />;
 }

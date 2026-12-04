@@ -3,7 +3,7 @@
 // round trip, and an app holds one subscription to hopkins instead of two. When no feed is live (an
 // app with no sidebar row, or its feed failed), the Today screen keeps one of its own.
 
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRpc, useSubscription, type PluginSubscriptionState } from "@getpaseo/plugin/client";
 import type { NoticedItem, TodayView } from "../shared/model";
 import { noticedRpc, todayWatch } from "../shared/rpc";
@@ -119,7 +119,7 @@ function tellNoticed(): void {
  * fetched (the last one while a newer one loads; null only before the first arrives). `failed`: the
  * last asks all failed and there is no list to show.
  */
-export function useNoticedList(host: string, count: number, key: string): { items: NoticedItem[] | null; loading: boolean; failed: boolean } {
+export function useNoticedList(host: string, count: number, key: string, enabled = true): { items: NoticedItem[] | null; loading: boolean; failed: boolean } {
   const ask = useRpc(noticedRpc);
   const subscribe = useCallback((change: () => void) => {
     noticedChanges.add(change);
@@ -132,6 +132,7 @@ export function useNoticedList(host: string, count: number, key: string): { item
       if (noticed.delete(host)) tellNoticed();
       return;
     }
+    if (!enabled) return;
     const known = noticed.get(host);
     // One ask at a time; a key already fetched (or given up on) is not asked again until it moves.
     if (known?.asking || (known && known.key === key && (known.items || known.failures > 0))) return;
@@ -155,8 +156,22 @@ export function useNoticedList(host: string, count: number, key: string): { item
       noticed.set(host, { key, items: items ?? now?.items ?? null, asking: false, failures: items ? 0 : failures });
       tellNoticed();
     })();
-  }, [ask, host, count, key, entry?.asking]);
+  }, [ask, host, count, key, enabled, entry?.asking]);
   if (count === 0) return { items: [], loading: false, failed: false };
   const loading = !entry || entry.asking || entry.key !== key;
   return { items: entry?.items ?? null, loading, failed: !loading && !entry?.items && (entry?.failures ?? 0) > 0 };
+}
+
+/**
+ * Asks for the whole noticed list a moment after Today opens (never during the open itself), so the
+ * review opens at once. Draws nothing; only it redraws when the list arrives.
+ */
+export function NoticedPrefetch(props: { host: string; count: number; listKey: string }): null {
+  const [go, setGo] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setGo(true), 1_500);
+    return () => clearTimeout(timer);
+  }, []);
+  useNoticedList(props.host, props.count, props.listKey, go);
+  return null;
 }
