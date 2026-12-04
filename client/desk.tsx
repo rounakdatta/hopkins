@@ -226,7 +226,7 @@ function NoticedDeck(props: DeskProps) {
             style={{ position: "absolute", left: i * 7, right: i * 7, top: i * 5 + 8, bottom: 0 + (edges - i) * 5, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: mix(colors.surface1, colors.foreground, dark ? 0.03 * i : 0.015 * i) }}
           />
         ))}
-        <View style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: hover ? mix(colors.surface1, colors.foreground, 0.02) : colors.surface1, padding: 14, gap: 6, ...shadow(hover ? 2 : 1, dark) }}>
+        <View style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: hover ? mix(colors.surface1, colors.foreground, 0.02) : colors.surface1, padding: 12, gap: 4, ...shadow(hover ? 2 : 1, dark) }}>
           <Text style={[type.title, { color: colors.foreground }]}>{top.text}</Text>
           <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.s }}>
             <Text style={[type.meta, { color: colors.foregroundMuted, flex: 1 }]}>{top.whenLabel ? `Suggested ${top.whenLabel}` : "From your conversations and notes"}</Text>
@@ -344,7 +344,7 @@ function MachineStrip(props: DeskProps) {
   }
   return (
     <Section colors={colors} title="In the machine" count={desk.machine.length}>
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.m, padding: space.m, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: mix(colors.surface0, colors.foreground, dark ? 0.03 : 0.015) }}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.m, padding: space.m, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: mix(colors.surface0, colors.foreground, dark ? 0.03 : 0.015) }}>
         <Porthole colors={colors} size={64} running reduced={props.reduced} cards={drum.cards} more={drum.more} />
         <View style={{ flex: 1, minWidth: 0, gap: space.s }}>
           {desk.machine.map((card) => (
@@ -373,7 +373,7 @@ function Basket(props: DeskProps) {
     <Section
       colors={colors}
       title="Done today"
-      count={desk.basket.length ? summary.done : undefined}
+      count={summary.done > 0 ? summary.done : undefined}
       trailing={summary.others ? <Text style={[type.small, tabular, { color: colors.foregroundMuted }]}>{summary.others}</Text> : undefined}
     >
       <View style={{ borderRadius: 18, borderWidth: 1, borderColor: fade(colors.foreground, dark ? 0.1 : 0.07), backgroundColor: floor, padding: 8, paddingBottom: 0, overflow: "hidden" }}>

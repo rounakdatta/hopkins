@@ -127,7 +127,7 @@ export function Review(props: {
         toast.error(`Couldn't undo: ${result.message}.`);
       }
     } catch {
-      toast.error("Couldn't reach hopkins to undo. Try again in a moment.");
+      toast.error("Couldn't reach hopkins. Try again in a moment.");
     } finally {
       setBusy(false);
     }

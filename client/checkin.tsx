@@ -9,10 +9,10 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { answerLabel, moodWord, type AnswerValue, type CheckinBrief, type CheckinCard as CardState, type CheckinDay } from "../shared/checkin";
 import type { CueAsk } from "../shared/cue";
 import { answerRpc, checkinWatch } from "../shared/rpc";
-import { Card, type } from "./kit";
-import { space, tabular, type Colors } from "./theme";
+import { Card, Choice, type } from "./kit";
+import { space, tabular, touch, type Colors } from "./theme";
 
-const TOUCH = Platform.OS === "web" ? 40 : 44;
+const TOUCH = touch;
 
 // --- Yes / Not today ----------------------------------------------------------------------
 
@@ -45,46 +45,12 @@ export function YesNo(props: { colors: Colors; value: AnswerValue | null; busy?:
   };
   return (
     <View style={{ flexDirection: "row", gap: space.s }} accessibilityRole="radiogroup" accessibilityLabel={props.label}>
-      <Pill colors={colors} primary icon="Check" text="Yes" a11y={`Yes: ${props.label}`} selected={props.value === "yes"} disabled={props.busy} onPress={() => pick("yes")} />
-      <Pill colors={colors} text="Not today" a11y={`Not today: ${props.label}`} selected={props.value === "no"} disabled={props.busy} onPress={() => pick("no")} />
+      <Choice colors={colors} primary icon="Check" text="Yes" a11y={`Yes: ${props.label}`} selected={props.value === "yes"} disabled={props.busy} onPress={() => pick("yes")} />
+      <Choice colors={colors} text="Not today" a11y={`Not today: ${props.label}`} selected={props.value === "no"} disabled={props.busy} onPress={() => pick("no")} />
     </View>
   );
 }
 
-function Pill(props: { colors: Colors; text: string; a11y: string; icon?: string; primary?: boolean; selected?: boolean; disabled?: boolean; onPress: () => void }) {
-  const { colors } = props;
-  const [hover, setHover] = useState(false);
-  const fill = props.primary ? colors.accent : hover ? colors.surface2 : "transparent";
-  const ink = props.primary ? colors.accentForeground : colors.foreground;
-  return (
-    <Pressable
-      accessibilityRole="radio"
-      accessibilityState={{ checked: Boolean(props.selected), disabled: Boolean(props.disabled) }}
-      accessibilityLabel={props.a11y}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      onHoverIn={() => setHover(true)}
-      onHoverOut={() => setHover(false)}
-      style={{
-        minHeight: TOUCH,
-        minWidth: 88,
-        paddingHorizontal: 18,
-        borderRadius: TOUCH / 2,
-        borderWidth: props.primary ? 0 : 1,
-        borderColor: colors.border,
-        backgroundColor: fill,
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 6,
-        opacity: props.disabled ? 0.5 : props.primary && hover ? 0.92 : 1,
-      }}
-    >
-      {props.icon ? <Icon name={props.icon} size={15} color={ink} /> : null}
-      <Text style={{ fontSize: 15, fontWeight: props.primary ? "600" : "500", color: ink }}>{props.text}</Text>
-    </Pressable>
-  );
-}
 
 // --- The mood slider ----------------------------------------------------------------------
 

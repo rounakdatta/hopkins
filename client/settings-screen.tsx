@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsInput, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { hopkinsSettings, type HopkinsSettings } from "../shared/settings";
-import { Spinner } from "./kit";
+import { Spinner, type } from "./kit";
 import { space } from "./theme";
 
 const REPING = ["15", "30", "60", "120"] as const;
@@ -27,7 +27,7 @@ export function SettingsScreen(props: PluginSurfaceProps) {
     );
   }
   if (settings.status === "error") {
-    return <Text style={{ color: colors.foreground, padding: space.l }}>Couldn't load the settings: {settings.error}</Text>;
+    return <Text style={[type.meta, { color: colors.foregroundMuted, padding: space.l }]}>Couldn't load the settings: {settings.error}</Text>;
   }
   if (settings.status === "invalid") {
     return <Text style={{ color: colors.foreground, padding: space.l }}>The saved settings are not valid ({settings.error}). Reset them from the plugin menu.</Text>;

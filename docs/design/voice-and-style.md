@@ -26,7 +26,7 @@ title, then one meta line with an icon and plain words.
   need you."). Plurals are right ("1 day", never "1 days"). A count of zero is not shown.
 - **Quotes.** Curly “ ” in anything shown (labels, toasts); straight quotes only in text for the model.
 - **Problems.** A screen that cannot load says: "hopkins isn't answering right now. It will catch
-  up on its own." An action that fails says: "Couldn't reach hopkins. Try again in a moment."
+  up on its own; nothing is lost." An action that fails says: "Couldn't reach hopkins. Try again in a moment."
   Both in the meta style, never in a headline. Loading is a spinner labelled "Loading".
 - **Sentence case** everywhere; section titles without punctuation; headlines are one sentence
   with a full stop.
