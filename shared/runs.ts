@@ -152,7 +152,8 @@ function stateLine(run: Run): { text: string | null; tone: "muted" | "warning" }
 /** The row's label, as on Today: its time ("12:24pm"; "Yesterday 10:57pm" another day), or since when it has been at work. */
 export function runLabel(run: Pick<Run, "state" | "day" | "time">): string {
   const at = run.day === "Today" ? run.time : `${run.day} ${run.time}`;
-  return run.state === "running" ? `Since ${run.day === "Today" ? at : at.charAt(0).toLowerCase() + at.slice(1)}` : at;
+  const said = /^(Yesterday|Tomorrow) /.test(at) ? at.charAt(0).toLowerCase() + at.slice(1) : at;
+  return run.state === "running" ? `Since ${said}` : at;
 }
 
 /** Bold is for a question waiting on them; a pause, a sign-in or a permission says so in its line. */

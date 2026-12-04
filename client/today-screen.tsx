@@ -126,7 +126,7 @@ export function TodayScreen(props: PluginScreenProps) {
   const onReview = useCallback((startAt: string | null) => setReviewing({ startAt }), []);
   const asideRhythms = view?.rhythms;
   // Every noticed thing, asked for once Today is on screen: the review opens on it at once.
-  const allNoticed = useNoticedList(host, view ? (view.noticedCount ?? view.noticed.length) : 0);
+  const allNoticed = useNoticedList(host, view ? (view.noticedCount ?? view.noticed.length) : 0, view?.noticedKey ?? String(view?.generatedAt ?? ""));
   const aside = useMemo(() => (mode !== "narrow" && !compact && (asideRhythms ?? []).length > 0 ? <Rhythms rhythms={asideRhythms!} colors={colors} compact /> : undefined), [asideRhythms, colors, mode, compact]);
   // Cards that changed place since the last view travel there (planned before they are painted).
   const before = useRef<Map<string, Place> | null>(null);
@@ -140,34 +140,39 @@ export function TodayScreen(props: PluginScreenProps) {
     before.current = placesOf(desk);
   }, [desk, plan]);
 
+  // Every branch draws the same root with the feed first, so a feed of its own is never dropped and
+  // made again when the screen moves between them.
+  const centred = (child: ReactNode) => (
+    <View style={{ flex: 1 }}>
+      {feed}
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl, gap: space.l }}>{child}</View>
+    </View>
+  );
+  const problem = <Text style={[type.meta, { color: colors.foregroundMuted, textAlign: "center" }]}>hopkins isn't answering right now. It will catch up on its own; nothing is lost.</Text>;
+
   // Not loaded is not empty: a calm placeholder until the first view arrives.
-  if (!view || !desk) {
-    return (
-      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl }}>
-        {feed}
-        {status === "error" ? (
-          <Text style={[type.meta, { color: colors.foregroundMuted, textAlign: "center" }]}>hopkins isn't answering right now. It will catch up on its own; nothing is lost.</Text>
+  if (!view || !desk) return centred(status === "error" ? problem : <Spinner color={colors.foregroundMuted} large />);
+
+  if (reviewing) {
+    // The whole list (the last one while a newer one loads, so the review keeps its place and its
+    // undo); a spinner before the first arrives; the problem, and the way back, if it cannot be had.
+    if (!allNoticed.items) {
+      return centred(
+        allNoticed.failed ? (
+          <>
+            {problem}
+            <Button colors={colors} tone="secondary" icon="ArrowLeft" label="Back to Today" onPress={() => setReviewing(null)} />
+          </>
         ) : (
           <Spinner color={colors.foregroundMuted} large />
-        )}
-      </View>
-    );
-  }
-
-  // The whole list when it is here; what Today carries if asking for it failed; a spinner meanwhile.
-  const reviewItems = allNoticed.items ?? (allNoticed.loading ? null : view.noticed);
-  if (reviewing) {
+        ),
+      );
+    }
     return (
-      <>
+      <View style={{ flex: 1 }}>
         {feed}
-        {reviewItems ? (
-          <Review items={reviewItems} colors={colors} compact={props.layout.compact} snoozeOptions={view.snoozeOptions} startAt={reviewing.startAt} onExit={() => setReviewing(null)} />
-        ) : (
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl }}>
-            <Spinner color={colors.foregroundMuted} large />
-          </View>
-        )}
-      </>
+        <Review items={allNoticed.items} colors={colors} compact={props.layout.compact} snoozeOptions={view.snoozeOptions} startAt={reviewing.startAt} onExit={() => setReviewing(null)} />
+      </View>
     );
   }
 

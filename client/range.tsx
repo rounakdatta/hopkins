@@ -27,11 +27,27 @@ export function rangeOf(scale: "week" | "month", anchor: string): { from: string
   return { from: grid.from, days: grid.days };
 }
 
-/** Fetches a range's counts and follows the live view: every change on the desk re-reads them. */
+/** While `failed`, a number that moves now and then (5 s, 10 s, 20 s, then every 40 s): a fetch keyed on it tries again. */
+function useRetry(failed: boolean): number {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!failed) return;
+    const timer = setTimeout(() => setN((x) => x + 1), Math.min(40_000, 5_000 * 2 ** Math.min(n, 3)));
+    return () => clearTimeout(timer);
+  }, [failed, n]);
+  return n;
+}
+
+/**
+ * Fetches a range's counts and follows the live view: every change on the desk re-reads them. A
+ * failed read is tried again by itself, a little later each time (views now come only on a change,
+ * so a quiet desk would otherwise leave the problem up for hours).
+ */
 function useDays(from: string, days: number, version: number) {
   const fetchDays = useRpc(daysRpc);
   const [data, setData] = useState<{ key: string; view: DaysView } | null>(null);
   const [failed, setFailed] = useState(false);
+  const retry = useRetry(failed);
   const key = `${from}+${days}`;
   useEffect(() => {
     let alive = true;
@@ -45,7 +61,7 @@ function useDays(from: string, days: number, version: number) {
     return () => {
       alive = false;
     };
-  }, [key, version]);
+  }, [key, version, retry]);
   // While a new range loads, the last one stays (never a flash of empty days).
   return { data: data?.view ?? null, current: data?.key === key, failed };
 }
@@ -502,16 +518,21 @@ export function DayPileDetails(props: { date: string; today: string; colors: Col
   const [pile, setPile] = useState<DayPile | null>(null);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const retry = useRetry(failed);
   useEffect(() => {
     // One flag per fetch: an older answer that arrives after a newer request is dropped.
     let alive = true;
     fetchDay({ date: props.date })
-      .then((p) => alive && setPile(p))
+      .then((p) => {
+        if (!alive) return;
+        setPile(p);
+        setFailed(false);
+      })
       .catch(() => alive && setFailed(true));
     return () => {
       alive = false;
     };
-  }, [props.date, props.version]);
+  }, [props.date, props.version, retry]);
   const label = pile?.label ?? spokenDate(props.date, props.today);
   if (!pile) {
     return (

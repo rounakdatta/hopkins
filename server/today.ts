@@ -139,6 +139,7 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
     // The deck shows the first card and the count: Today carries a few, the review asks for all.
     noticed: noticedItems(noticing, NOTICED_ON_TODAY),
     noticedCount: Math.min(NOTICED_MAX, noticing?.suggestions.open().length ?? 0),
+    noticedKey: store.noticedKey(),
     noticing: { available: noticing?.available ?? false, backfill: noticing?.backfill ?? store.backfill() },
     // The brief stays on the host; the app gets what to show.
     // The list is capped, but never past what needs them or what is running: the badge, the hand

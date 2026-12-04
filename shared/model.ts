@@ -778,6 +778,8 @@ export const TodayViewSchema = z.object({
   noticed: z.array(NoticedItemSchema),
   /** How many are waiting in all. */
   noticedCount: z.number().optional(),
+  /** Moves whenever the noticed list may have changed: the app's key for its copy of the whole list. */
+  noticedKey: z.string().optional(),
   noticing: z.object({ available: z.boolean(), backfill: BackfillStateSchema }),
   /** Daily recap times ("08:30"), or null when off. */
   recaps: z.object({ morning: z.string().nullable(), evening: z.string().nullable() }),

@@ -130,6 +130,9 @@ export class Store {
   private readonly listeners = new Set<() => void>();
   /** Bumped by every save of a real change (not a lazy one): what the views use to know the days changed. */
   private rev = 0;
+  /** Bumped whenever a suggestion changes; with the start time, the app's key for its copy of the noticed list. */
+  private noticedRev = 0;
+  private readonly started = Date.now().toString(36);
   private lazy: ReturnType<typeof setTimeout> | null = null;
   private compactedAt = 0;
 
@@ -237,7 +240,12 @@ export class Store {
     if (!this.lazy) {
       this.lazy = setTimeout(() => {
         this.lazy = null;
-        this.write();
+        try {
+          this.write();
+        } catch (err) {
+          // Nothing is lost: memory holds it, and the next save writes everything.
+          this.log.warn("could not write the state yet; the next save writes it", { error: errorText(err) });
+        }
       }, LAZY_SAVE_MS);
       (this.lazy as { unref?: () => void }).unref?.();
     }
@@ -350,7 +358,11 @@ export class Store {
     if (this.state.deliveries.length > KEEP_DELIVERIES) {
       const open = (d: Delivery) => d.state === "pending" || d.state === "sending";
       const closed = this.state.deliveries.filter((d) => !open(d));
-      const drop = new Set(closed.slice(0, this.state.deliveries.length - KEEP_DELIVERIES).map((d) => d.id));
+      const dropping = closed.slice(0, this.state.deliveries.length - KEEP_DELIVERIES);
+      // The record goes; its text, if it still has one, goes to the archive first (or the record stays).
+      const texts = dropping.filter((d) => d.message !== undefined);
+      if (texts.length && !this.appendArchive(`messages-${new Date().toISOString().slice(0, 7)}.jsonl`, texts.map((d) => `${JSON.stringify({ at: Date.now(), id: d.id, kind: d.kind, sentAt: d.sentAt ?? null, message: d.message })}\n`).join(""))) return;
+      const drop = new Set(dropping.map((d) => d.id));
       this.state.deliveries = this.state.deliveries.filter((d) => !drop.has(d.id));
     }
   }
@@ -385,7 +397,13 @@ export class Store {
     return this.state.suggestions;
   }
 
+  /** Changes whenever the noticed list may have: the app refetches its copy when this moves. */
+  noticedKey(): string {
+    return `${this.started}.${this.noticedRev}`;
+  }
+
   putSuggestion(suggestion: Suggestion): void {
+    this.noticedRev += 1;
     const i = this.state.suggestions.findIndex((x) => x.id === suggestion.id);
     if (i === -1) this.state.suggestions.push(suggestion);
     else this.state.suggestions[i] = suggestion;
@@ -461,7 +479,7 @@ export class Store {
   private compact(now: number): boolean {
     this.compactedAt = now;
     const cutoff = now - COMPACT_AFTER_DAYS * 86_400_000;
-    const old = this.state.tasks.filter((t) => finished(t) && t.instructions && (t.finishedAt ?? t.updatedAt) < cutoff);
+    const old = this.state.tasks.filter((t) => finished(t) && t.instructions && (t.finishedAt ?? t.updatedAt) < cutoff && !t.instructions.includes(BACKSTOP_MARK));
     const moved = old.length > 0 && this.archiveBriefs(old, now);
     if (moved) for (const t of old) t.instructions = "";
     return this.compactMessages(cutoff, now) || moved;
@@ -488,11 +506,21 @@ export class Store {
     return true;
   }
 
+  /**
+   * Appends to an archive file and syncs it to disk before the state that no longer holds the text is
+   * written: a power cut can never keep the state and lose the archive.
+   */
   private appendArchive(name: string, lines: string): boolean {
     try {
       const dir = path.join(this.dir, "archive");
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      fs.appendFileSync(path.join(dir, name), lines, { mode: 0o600 });
+      const fd = fs.openSync(path.join(dir, name), "a", 0o600);
+      try {
+        fs.writeSync(fd, lines);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
       return true;
     } catch (err) {
       this.log.warn("could not write to the archive; the text stays in the state file", { file: name, error: errorText(err) });
@@ -503,18 +531,10 @@ export class Store {
   /** Appends whole task records to archive/tasks-YYYY-MM.jsonl (append-only, private). */
   private keepForGood(tasks: readonly Task[]): boolean {
     if (tasks.length === 0) return true;
-    try {
-      const dir = path.join(this.dir, "archive");
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const month = new Date().toISOString().slice(0, 7);
-      const lines = tasks.map((t) => `${JSON.stringify({ archivedAt: Date.now(), task: t })}\n`).join("");
-      fs.appendFileSync(path.join(dir, `tasks-${month}.jsonl`), lines, { mode: 0o600 });
-      return true;
-    } catch (err) {
-      this.log.warn("could not write the task archive; the tasks stay in the state file", { error: errorText(err) });
-      return false;
-    }
+    const lines = tasks.map((t) => `${JSON.stringify({ archivedAt: Date.now(), task: t })}\n`).join("");
+    return this.appendArchive(`tasks-${new Date().toISOString().slice(0, 7)}.jsonl`, lines);
   }
+
 
   /** Finished tasks past the last 100 (see putTask). */
   archive(): readonly ArchivedTask[] {
@@ -620,6 +640,12 @@ export class Store {
 }
 
 const finished = (t: Task) => t.state === "done" || t.state === "cancelled";
+
+/**
+ * How a one-off made from a recurring task's backstop begins (series.ts, BACKSTOP_HEAD): the series
+ * recognises such one-offs by their brief, so theirs stays in the state file. (A test keeps the two in step.)
+ */
+export const BACKSTOP_MARK = "This is the backstop of a recurring task";
 
 /**
  * Keeps `file` as `backup` before `file` is replaced: by a hard link (the same bytes, nothing

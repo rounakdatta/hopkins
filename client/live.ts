@@ -96,17 +96,30 @@ export function TodayFeed(props: { host: string }): null {
 
 // --- the noticed list -------------------------------------------------------------------------
 // Today's view carries the first few noticed things; the review goes through all of them. The whole
-// list is asked for once Today is on screen (after it is drawn), and again when the count moves, so
-// the review opens at once without every update carrying it.
+// list is asked for once Today is on screen, and again whenever the server's key for it moves (any
+// change to a suggestion moves it, whatever the count). While a newer list loads, the last one stays,
+// so an open review is never swapped for a spinner. A failed ask is tried again a few times.
 
-const noticed = new Map<string, { count: number; items: NoticedItem[] | null; asking: boolean }>();
+interface NoticedEntry {
+  key: string;
+  items: NoticedItem[] | null;
+  asking: boolean;
+  failures: number;
+}
+const noticed = new Map<string, NoticedEntry>();
 const noticedChanges = new Set<() => void>();
+const RETRY_MS = [3_000, 10_000, 30_000];
+
+function tellNoticed(): void {
+  for (const change of noticedChanges) change();
+}
 
 /**
- * Every noticed thing for this host, asked for when `count` (Today's) is new: null while it is being
- * asked for; null too when asking failed (asked again only when the count moves), so the caller falls back.
+ * Every noticed thing for this host, for Today's `count` and `key`. `items`: the newest list
+ * fetched (the last one while a newer one loads; null only before the first arrives). `failed`: the
+ * last asks all failed and there is no list to show.
  */
-export function useNoticedList(host: string, count: number): { items: NoticedItem[] | null; loading: boolean } {
+export function useNoticedList(host: string, count: number, key: string): { items: NoticedItem[] | null; loading: boolean; failed: boolean } {
   const ask = useRpc(noticedRpc);
   const subscribe = useCallback((change: () => void) => {
     noticedChanges.add(change);
@@ -114,18 +127,36 @@ export function useNoticedList(host: string, count: number): { items: NoticedIte
   }, []);
   const entry = useSyncExternalStore(subscribe, () => noticed.get(host) ?? null, () => null);
   useEffect(() => {
-    if (count === 0) return;
+    if (count === 0) {
+      // Nothing waits: forget the list, so the next one is never an old copy.
+      if (noticed.delete(host)) tellNoticed();
+      return;
+    }
     const known = noticed.get(host);
-    if (known && (known.count === count || known.asking)) return;
-    noticed.set(host, { count, items: known?.items ?? null, asking: true });
-    void Promise.resolve(ask({}))
-      .then((r) => noticed.set(host, { count, items: r.items, asking: false }))
-      .catch(() => noticed.set(host, { count, items: null, asking: false }))
-      .finally(() => {
-        for (const change of noticedChanges) change();
-      });
-    for (const change of noticedChanges) change();
-  }, [ask, host, count, entry?.asking]);
-  if (count === 0) return { items: [], loading: false };
-  return { items: entry?.count === count ? entry.items : null, loading: !entry || entry.asking || entry.count !== count };
+    // One ask at a time; a key already fetched (or given up on) is not asked again until it moves.
+    if (known?.asking || (known && known.key === key && (known.items || known.failures > 0))) return;
+    noticed.set(host, { key, items: known?.items ?? null, asking: true, failures: 0 });
+    tellNoticed();
+    void (async () => {
+      let failures = 0;
+      let items: NoticedItem[] | null = null;
+      for (;;) {
+        try {
+          items = (await ask({})).items;
+          break;
+        } catch {
+          failures += 1;
+          // A few more tries, a little apart; not for a key that has moved on meanwhile.
+          if (failures >= RETRY_MS.length) break;
+          await new Promise((r) => setTimeout(r, RETRY_MS[failures - 1]));
+        }
+      }
+      const now = noticed.get(host);
+      noticed.set(host, { key, items: items ?? now?.items ?? null, asking: false, failures: items ? 0 : failures });
+      tellNoticed();
+    })();
+  }, [ask, host, count, key, entry?.asking]);
+  if (count === 0) return { items: [], loading: false, failed: false };
+  const loading = !entry || entry.asking || entry.key !== key;
+  return { items: entry?.items ?? null, loading, failed: !loading && !entry?.items && (entry?.failures ?? 0) > 0 };
 }
