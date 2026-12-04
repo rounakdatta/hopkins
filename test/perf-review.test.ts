@@ -106,7 +106,7 @@ describe("the noticed list's copy in the app", () => {
 
   it("tries a failed ask again, and says it failed when it cannot be had", async () => {
     rt.state.slots = [];
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
     // A render, with the (fake) clock moved on meanwhile.
     const at = async (host: string, ms: number) => {
       const r = render(host, 1, "k");
@@ -126,13 +126,49 @@ describe("the noticed list's copy in the app", () => {
       const out = await at("h4", 10);
       expect(out.items).toBeNull();
       expect(out.failed).toBe(true);
-      expect(server.calls).toBe(3); // three tries, then it waits for the key to move
+      expect(server.calls).toBe(3); // three tries; then nothing for a minute
+      // A minute on, with hopkins answering again, the next thing that asks (a review opening) gets it.
+      server.fail = 0;
+      await vi.advanceTimersByTimeAsync(61_000);
+      rt.state.slots = [];
+      await at("h4", 10);
+      expect(ids(await at("h4", 10))).toEqual(["p"]);
     } finally {
       vi.useRealTimers();
       server.fail = 0;
     }
   });
 
+});
+
+describe("the review's copy keeps its labels fresh", () => {
+  it("asks again for a list older than the review allows, showing the old one meanwhile", async () => {
+    rt.state.slots = [];
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      server.calls = 0;
+      server.items = [item("old")] as never;
+      const first = render("h5", 1, "k");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(ids((await first).last)).toEqual(["old"]);
+      server.items = [item("new")] as never; // the same key: only the clock moved on
+      vi.setSystemTime(Date.now() + 6 * 60_000);
+      rt.state.slots = [];
+      const frames: (string[] | null)[] = [];
+      for (let k = 0; k < 3; k++) {
+        rt.state.i = 0;
+        const r = (await import("../client/live")).useNoticedList("h5", 1, "k", true, 5 * 60_000);
+        frames.push(ids(r));
+        for (const e of rt.state.effects.splice(0)) e();
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      expect(frames[0]).toEqual(["old"]); // shown at once
+      expect(frames.at(-1)).toEqual(["new"]); // then the fresh one
+      expect(server.calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("the store, under failure", () => {
@@ -213,7 +249,7 @@ describe("the store, under failure", () => {
   it("keeps the brief of a one-off made from a recurring task's backstop (the series recognises it by its brief)", () => {
     const dir = tmpDir();
     const now = Date.now();
-    const brief = `${BACKSTOP_MARK} (series s_abc123): "Lyric accounts auth refresh", 5 times a day.`;
+    const brief = `${BACKSTOP_MARK} (series s_abc123): "accounts auth refresh", 5 times a day.`;
     const seed = new Store(dir, silentLogger);
     seed.load();
     seed.putTask(done(now, brief));

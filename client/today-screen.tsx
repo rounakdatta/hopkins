@@ -521,7 +521,8 @@ function DailyNotes(props: { recaps: TodayView["recaps"] }) {
  */
 function ReviewAll(props: { host: string; count: number; listKey: string; colors: Colors; compact: boolean; snoozeOptions: TodayView["snoozeOptions"]; startAt: string | null; problem: ReactNode; onExit: () => void }) {
   const { colors } = props;
-  const list = useNoticedList(props.host, props.count, props.listKey);
+  // A list more than five minutes old is asked for again ("Suggested today at 3pm" moves with the clock).
+  const list = useNoticedList(props.host, props.count, props.listKey, true, 5 * 60_000);
   if (!list.items) {
     return (
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl, gap: space.l }}>

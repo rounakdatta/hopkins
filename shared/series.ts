@@ -225,7 +225,7 @@ export function parseTaskRepeat(input: string): TaskRepeat | null {
 
 /**
  * A report in a few words, for "last run 6am: all healthy": its first line, without a short label
- * of its own ("Lyric auth: all healthy" → "all healthy"), cut at a word.
+ * of its own ("cloud auth: all healthy" → "all healthy"), cut at a word.
  */
 export function fewWords(text: string | null | undefined, max = 90): string | null {
   const first = (text ?? "")

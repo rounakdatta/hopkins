@@ -14,7 +14,7 @@ Until 0.5.1 a task ran once. A job that had to repeat was built from one-off tas
 
 ```
 4pm
-Lyric accounts auth refresh
+cloud accounts auth refresh
 ↻ 5 times a day · 1am, 6am, 11am, 4pm and 9pm
 ✓ last run 11am: all healthy
 ```
@@ -28,9 +28,9 @@ Before its first run the second line says *hopkins will do this each time*. A ti
 - The basket keeps a series' runs of one day on one card: *3 runs today · last: all healthy*, every run inside it.
 - Day, Week and Month show one card a day per series with that day's times, and count it once.
 - Runs lists the series once: the run that matters now on its face (one that needs you, then one at work, else the latest), *5 times a day · 12 runs*, and its other runs folded under it.
-- The daily notes list it once: *"Lyric accounts auth refresh" at 4pm and 9pm (it repeats: 5 times a day)*.
-- `hopkins_task list` gives it one line: `s_… · "Lyric accounts auth refresh" · repeats 5 times a day, at 1am, 6am, 11am, 4pm and 9pm · next 4pm · last run 11am: done ("all healthy") · 12 runs`.
-- A run's report says which run it was: *Lyric auth refresh, 4pm run: all healthy*. Its tab is named *Lyric accounts auth refresh · 4pm*.
+- The daily notes list it once: *"cloud accounts auth refresh" at 4pm and 9pm (it repeats: 5 times a day)*.
+- `hopkins_task list` gives it one line: `s_… · "cloud accounts auth refresh" · repeats 5 times a day, at 1am, 6am, 11am, 4pm and 9pm · next 4pm · last run 11am: done ("all healthy") · 12 runs`.
+- A run's report says which run it was: *cloud auth refresh, 4pm run: all healthy*. Its tab is named *cloud accounts auth refresh · 4pm*.
 
 ## The repeat
 
@@ -54,7 +54,7 @@ Making the run and moving `doneUpTo` past its time are one save of the state fil
 ## The rules
 
 - **Missed while offline.** When hopkins comes back, the latest time that went by runs late if it is within the grace (90 minutes by default; `graceMinutes` per series), marked late (*it ran late: hopkins was offline at 4pm*). Every other time that went by is skipped, with one note (*skipped 4pm: hopkins was offline then (4 times)*). Never doubled: one run at most per tick, for the latest time only. A run made but never started (hopkins went down at once) is dropped as skipped once past the grace, never started hours late. The supervisor's own late rule (a model's judgement, then *missed / run it now*) does not apply to series runs: the next time comes anyway.
-- **Telling.** A skipped time is shown on the row. The first one in a row (since the last run started) is also told, with why and the next run (*"Lyric accounts auth refresh": skipped the 9pm run: the previous run was still going. Next run tomorrow 1am.*); the ones after it only show, until a run goes again. A retry that could not run in time is told too.
+- **Telling.** A skipped time is shown on the row. The first one in a row (since the last run started) is also told, with why and the next run (*"cloud accounts auth refresh": skipped the 9pm run: the previous run was still going. Next run tomorrow 1am.*); the ones after it only show, until a run goes again. A retry that could not run in time is told too.
 - **Single flight.** If an earlier run of the series is still going, this time is skipped with a visible note. *Still going* means at work, about to start, being picked up again, waiting for a usage limit to reset, queued for room, or held for a sign-in, a prerequisite, a permission or a pause of yours: each of those carries on by itself (or at your word), so a second run would overlap it. A run that asked you something (or stopped without saying how it went) is idle: the next time starts on schedule, and the earlier question stays answerable.
 - **Retries.** The supervisor's retry rules apply to each run, except that a retry is never set at or after the series' next run (that run does the same job). An earlier run's pending retry gives way when the next time comes: it settles as failed, and the new run starts.
 - **Until and count.** After its last date, or once it has started `count` runs, the series ends (*it ran 3 times*). Its runs stay.
@@ -67,7 +67,7 @@ Making the run and moving `doneUpTo` past its time are one save of the state fil
 
 ## Quiet when healthy
 
-Opt-in per series, off by default: `quiet: "Lyric auth: all healthy"` (a report that starts with these words, any case) or `quiet: "/^Lyric auth: all healthy\\.?$/"` (a regular expression over the whole report, for an exact match). A **done** report that matches is kept on the row (*last run 6am: all healthy*) and in Runs, and not posted to the hopkins conversation (no message, no notification). Everything else is told as usual: a refresh that happened, something left for you, a failure, a retry, a run that needs you or stopped without a word. A run they already heard about (a retry notice, a question, a stall, a long wait), or answered, always ends with its outcome told. Because the prefix form matches the start only, a report that begins *all healthy* but adds a second line (say, slots missed) is quiet too: use the regular expression when that matters. Its tab closes as any done run's does.
+Opt-in per series, off by default: `quiet: "cloud auth: all healthy"` (a report that starts with these words, any case) or `quiet: "/^cloud auth: all healthy\\.?$/"` (a regular expression over the whole report, for an exact match). A **done** report that matches is kept on the row (*last run 6am: all healthy*) and in Runs, and not posted to the hopkins conversation (no message, no notification). Everything else is told as usual: a refresh that happened, something left for you, a failure, a retry, a run that needs you or stopped without a word. A run they already heard about (a retry notice, a question, a stall, a long wait), or answered, always ends with its outcome told. Because the prefix form matches the start only, a report that begins *all healthy* but adds a second line (say, slots missed) is quiet too: use the regular expression when that matters. Its tab closes as any done run's does.
 
 ## Store and rollback
 

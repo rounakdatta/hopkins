@@ -33,9 +33,9 @@ const now = Date.now();
 const today = localDateOf(now, TZ);
 const at = (dayOffset: number, hour: number, minute = 0) => zonedToInstant({ ...addDays(today, dayOffset), hour, minute }, TZ);
 const fake = (text: string) => `FAKE ${JSON.stringify({ speed: 60, steps: [{ work: "3m", every: "30s" }, { report: "done", text }] })}`;
-const LYRIC = "Lyric accounts auth refresh";
-const LYRIC_BRIEF = `Cloud logins refresh (scheduled run, sample brief). Refresh only what has expired; leave healthy providers alone.\n${fake("Lyric auth: all healthy")}`;
-const PAYSLIP = "monthly payslip: file this month's payslip from the lyric mailbox into Nextcloud";
+const AUTH = "cloud accounts auth refresh";
+const AUTH_BRIEF = `Cloud logins refresh (scheduled run, sample brief). Refresh only what has expired; leave healthy providers alone.\n${fake("cloud auth: all healthy")}`;
+const PAYSLIP = "monthly payslip: file this month's payslip from the work mailbox into Nextcloud";
 const PAYSLIP_BRIEF = `Monthly payslip filing (sample brief). Follow the runbook exactly.\n${fake("Dec 2026 payslip filed.")}`;
 const SLOTS = [1, 6, 11, 16, 21];
 
@@ -56,7 +56,7 @@ function doneRun(text: string, slot: number, report: string, seriesId?: string) 
   store.putTask({
     id: `t_seed${String(slot).padStart(2, "0")}`,
     text,
-    instructions: LYRIC_BRIEF,
+    instructions: AUTH_BRIEF,
     scope: "personal",
     state: "done",
     tz: TZ,
@@ -79,12 +79,12 @@ function doneRun(text: string, slot: number, report: string, seriesId?: string) 
 const pastSlots = SLOTS.filter((h) => at(0, h) < now - 10 * 60_000);
 if (mode === "before") {
   // 0.5.1: a series made of one-off tasks, three days ahead, one card per time.
-  for (const h of pastSlots) doneRun(`${LYRIC} (${String(h).padStart(2, "0")}:00 slot)`, h, h === 6 ? "Lyric auth: AWS refreshed (expired 3h ago → live on both profiles)." : "Lyric auth: all healthy");
+  for (const h of pastSlots) doneRun(`${AUTH} (${String(h).padStart(2, "0")}:00 slot)`, h, h === 6 ? "cloud auth: AWS refreshed (expired 3h ago → live on both profiles)." : "cloud auth: all healthy");
   for (let d = 0; d <= 3; d++) {
     for (const h of SLOTS) {
       const t = at(d, h);
       if (t <= now || t > now + 72 * 3_600_000) continue;
-      const r = tasks.create({ text: `${LYRIC} (${String(h).padStart(2, "0")}:00 slot)`, instructions: LYRIC_BRIEF, when: new Date(t).toISOString() }, source, "personal");
+      const r = tasks.create({ text: `${AUTH} (${String(h).padStart(2, "0")}:00 slot)`, instructions: AUTH_BRIEF, when: new Date(t).toISOString() }, source, "personal");
       if (!r.ok) throw new Error(r.error);
     }
   }
@@ -96,13 +96,13 @@ if (mode === "before") {
   // 0.5.2: two recurring tasks, one row each.
   const { SeriesBook } = await import("../../server/series");
   const book = new SeriesBook(store, tasks, reminders, systemClock, () => cfg, consoleLogger);
-  const lyric = book.create({ text: LYRIC, instructions: LYRIC_BRIEF, repeat: "daily", at: ["01:00", "06:00", "11:00", "16:00", "21:00"] }, source, "personal");
-  if (!lyric.ok) throw new Error(lyric.error);
+  const auth = book.create({ text: AUTH, instructions: AUTH_BRIEF, repeat: "daily", at: ["01:00", "06:00", "11:00", "16:00", "21:00"] }, source, "personal");
+  if (!auth.ok) throw new Error(auth.error);
   const pay = book.create({ text: PAYSLIP, instructions: PAYSLIP_BRIEF, repeat: "on the 3rd of every month", when: "2027-01-03T10:00" }, source, "personal");
   if (!pay.ok) throw new Error(pay.error);
   // Its runs so far today (as the cut-over keeps the one-offs' history, these stand for them).
-  for (const h of pastSlots) doneRun(LYRIC, h, h === 6 ? "Lyric auth: AWS refreshed (expired 3h ago → live on both profiles)." : "Lyric auth: all healthy", lyric.series.id);
-  store.putSeries({ ...book.get(lyric.series.id)!, runs: pastSlots.length });
+  for (const h of pastSlots) doneRun(AUTH, h, h === 6 ? "cloud auth: AWS refreshed (expired 3h ago → live on both profiles)." : "cloud auth: all healthy", auth.series.id);
+  store.putSeries({ ...book.get(auth.series.id)!, runs: pastSlots.length });
 }
 store.save();
 console.log(`seeded (${mode}): ${store.tasks().length} tasks, ${store.series().length} series, ${store.reminders().length} reminders`);

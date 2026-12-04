@@ -3,7 +3,7 @@
 // Each thing is one small card in a pile, so a pile's height is its count; the number beside it
 // is exact. A day with nothing shows nothing. Tapping a day picks its pile up.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
@@ -27,15 +27,25 @@ export function rangeOf(scale: "week" | "month", anchor: string): { from: string
   return { from: grid.from, days: grid.days };
 }
 
-/** While `failed`, a number that moves now and then (5 s, 10 s, 20 s, then every 40 s): a fetch keyed on it tries again. */
+/**
+ * While `failed`, a number that moves now and then (5 s, 10 s, 20 s, then every 40 s): a fetch keyed on
+ * it tries again. A success starts the waits over.
+ */
 function useRetry(failed: boolean): number {
-  const [n, setN] = useState(0);
+  const [tick, setTick] = useState(0);
+  const tries = useRef(0);
   useEffect(() => {
-    if (!failed) return;
-    const timer = setTimeout(() => setN((x) => x + 1), Math.min(40_000, 5_000 * 2 ** Math.min(n, 3)));
+    if (!failed) {
+      tries.current = 0;
+      return;
+    }
+    const timer = setTimeout(() => {
+      tries.current += 1;
+      setTick((x) => x + 1);
+    }, Math.min(40_000, 5_000 * 2 ** Math.min(tries.current, 3)));
     return () => clearTimeout(timer);
-  }, [failed, n]);
-  return n;
+  }, [failed, tick]);
+  return tick;
 }
 
 /**

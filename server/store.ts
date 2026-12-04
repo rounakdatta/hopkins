@@ -272,7 +272,7 @@ export class Store {
     const tmp = `${this.file}.tmp-${process.pid}`;
     const fd = fs.openSync(tmp, "w", 0o600);
     try {
-      fs.writeSync(fd, json);
+      fs.writeFileSync(fd, json);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
@@ -514,13 +514,17 @@ export class Store {
     try {
       const dir = path.join(this.dir, "archive");
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const fd = fs.openSync(path.join(dir, name), "a", 0o600);
+      const file = path.join(dir, name);
+      const fresh = !fs.existsSync(file);
+      const fd = fs.openSync(file, "a", 0o600);
       try {
-        fs.writeSync(fd, lines);
+        // writeFileSync on a descriptor keeps writing until every byte is down (a single write may not).
+        fs.writeFileSync(fd, lines);
         fs.fsyncSync(fd);
       } finally {
         fs.closeSync(fd);
       }
+      if (fresh) syncFolder(dir);
       return true;
     } catch (err) {
       this.log.warn("could not write to the archive; the text stays in the state file", { file: name, error: errorText(err) });
@@ -658,5 +662,19 @@ function keepAsBackup(file: string, backup: string): void {
   } catch {
     fs.copyFileSync(file, backup);
     fs.chmodSync(backup, 0o600);
+  }
+}
+
+/** Syncs a folder's entries (a new file's name) where the platform allows it. */
+function syncFolder(dir: string): void {
+  try {
+    const fd = fs.openSync(dir, "r");
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // Not supported everywhere; the file's own data is synced.
   }
 }

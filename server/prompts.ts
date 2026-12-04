@@ -128,7 +128,7 @@ export function recapCueText(delivery: Delivery, data: RecapData, now: number, c
   if (data.tasks.needYou.length) lines.push("Tasks waiting on them:", ...data.tasks.needYou.slice(0, 5).map((t, i) => `${i + 1}. ${quote(t.text)}: ${why(t)}`));
   if (data.tasks.running.length) lines.push(`Tasks under way: ${data.tasks.running.slice(0, 5).map((t) => quote(t.text)).join(", ")}`);
   if (data.tasks.paused?.length) lines.push(`Paused by them (they resume it when they like): ${data.tasks.paused.slice(0, 5).map((t) => quote(t.text)).join(", ")}`);
-  // A recurring task is one line with its times, never one line per run: "Lyric accounts auth refresh": 4pm and 9pm.
+  // A recurring task is one line with its times, never one line per run: "cloud accounts auth refresh": 4pm and 9pm.
   const recurring = (items: NonNullable<RecapData["series"]>["today"]) => items.map((x) => `${quote(x.text)} at ${joinTimes(x.times)} (it repeats: ${x.repeat})${x.scope === "work" ? " (work)" : ""}`);
   const todayTasks = [...data.tasks.today.slice(0, 5).map((t) => `${quote(t.text)}${at(t)}`), ...recurring(data.series?.today ?? []).slice(0, 5)];
   const tomorrowTasks = [...data.tasks.tomorrow.slice(0, 5).map((t) => `${quote(t.text)}${at(t)}`), ...recurring(data.series?.tomorrow ?? []).slice(0, 5)];
@@ -276,7 +276,7 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
   // One run of a recurring task: which run it was, and when the next comes, so the message can say both briefly.
   const seriesLine = series && task.series ? ` (${runName(task.series.at, cfg, now)} of a task that repeats ${series.words}${series.nextAt ? `; next run ${formatWhen(series.nextAt, cfg.tz, now, cfg.clock)}` : ""})` : ` (set for ${when})`;
   const seriesAsk = series
-    ? ` It is one run of a recurring task: open with its name in two to five words and the run's time ("Lyric auth refresh, 4pm run: …").${state === "failed" && series.nextAt ? " Say when the next run is." : ""}`
+    ? ` It is one run of a recurring task: open with its name in two to five words and the run's time ("cloud auth refresh, 4pm run: …").${state === "failed" && series.nextAt ? " Say when the next run is." : ""}`
     : "";
   return [
     `<hopkins:task id="${delivery.id}" task="${task.id}" status="${state}">`,
