@@ -7,13 +7,14 @@ import { Platform, Pressable, Text, View } from "react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { answerLabel, type AnswerValue, type CheckinBrief } from "../shared/checkin";
-import type { BasketEntry, MachineItem, PileCard, TaskAction, TodayItem, TodayView } from "../shared/model";
+import type { BasketEntry, MachineItem, PileCard, SeriesItem, TaskAction, TodayItem, TodayView } from "../shared/model";
+import { joinList } from "../shared/series";
 import { backfillRpc, taskAnswerRpc, taskRpc } from "../shared/rpc";
 import { Answer, lastMood, Record, useAnswer } from "./checkin";
 import { Button, ChoiceRow, CompleteRing, Spinner, Tag, type } from "./kit";
 import { clip, machineSince, outcomeLine, outcomeTitle, priceTag } from "./places";
 import { fade, space, tabular, type Colors } from "./theme";
-import { answerShown, spokenAt, yesNoQuestion, type TaskItem } from "./words";
+import { answerShown, seriesLast, seriesMeta, spokenAt, yesNoQuestion, type TaskItem } from "./words";
 
 export type Act = (id: string, action: "done" | "drop" | "snooze", until?: string) => Promise<boolean>;
 export type OpenAgent = ((agentId: string) => void) | null;
@@ -384,9 +385,37 @@ function AnswerState(props: { task: TaskItem; colors: Colors }) {
 
 // --- faces: the table, the machine, the basket ------------------------------------------------------
 
+/**
+ * A recurring task coming up: one row at its next run, in the same anatomy as a repeating reminder
+ * ("go to bed · every day"): its time, its words, the repeat in plain words beside the repeat mark,
+ * and how its last run went in a few words.
+ */
+function SeriesComing(props: { colors: Colors; series: SeriesItem }) {
+  const { colors, series } = props;
+  const last = seriesLast(series);
+  return (
+    <View style={{ gap: 4 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.s }}>
+        <Text style={[type.small, tabular, { color: colors.foregroundMuted, fontWeight: "600", flex: 1, letterSpacing: 0.2 }]} numberOfLines={1}>
+          {series.state === "paused" ? "Paused" : (series.time ?? "")}
+        </Text>
+        <Exceptions colors={colors} scope={series.scope} />
+      </View>
+      <Text style={[type.title, { color: colors.foreground }]}>{series.text}</Text>
+      <Mark colors={colors} icon="Repeat" tint={series.state === "paused" ? colors.foregroundMuted : colors.accent} text={seriesMeta(series)} />
+      {last ? (
+        <Mark colors={colors} icon={last.icon} tint={last.tone === "warning" ? colors.statusWarning : undefined} text={last.text} />
+      ) : (
+        <Mark colors={colors} icon="Sparkles" tint={colors.accent} text="hopkins will do this each time" />
+      )}
+    </View>
+  );
+}
+
 /** A card coming up: its time on top, its words, and only the marks that help at a glance. */
-export function ComingFace(props: { colors: Colors } & ({ kind: "reminder"; item: TodayItem } | { kind: "task"; task: TaskItem })) {
+export function ComingFace(props: { colors: Colors } & ({ kind: "reminder"; item: TodayItem } | { kind: "task"; task: TaskItem } | { kind: "series"; series: SeriesItem })) {
   const { colors } = props;
+  if (props.kind === "series") return <SeriesComing colors={colors} series={props.series} />;
   const time = props.kind === "reminder" ? props.item.time : props.task.time;
   const text = props.kind === "reminder" ? props.item.text : props.task.text;
   return (
@@ -531,7 +560,13 @@ export function PileFace(props: { card: PileCard; colors: Colors }) {
       <Text style={[type.meta, tabular, { color: colors.foregroundMuted, width: 58 }]}>{card.time}</Text>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Text style={[type.title, { color: colors.foreground }]}>{card.text}</Text>
-        {card.kind === "task" ? <Mark colors={colors} icon="Sparkles" tint={colors.accent} text="hopkins will do this" /> : repeatWithout(card.repeat, card.time) ? <Mark colors={colors} icon="Repeat" text={repeatWithout(card.repeat, card.time)!} /> : null}
+        {card.series ? (
+          <Mark colors={colors} icon="Repeat" tint={colors.accent} text={card.series.times.length > 1 ? `${card.repeat ?? "repeats"} · ${joinList(card.series.times)}` : (card.repeat ?? "repeats")} />
+        ) : card.kind === "task" ? (
+          <Mark colors={colors} icon="Sparkles" tint={colors.accent} text="hopkins will do this" />
+        ) : repeatWithout(card.repeat, card.time) ? (
+          <Mark colors={colors} icon="Repeat" text={repeatWithout(card.repeat, card.time)!} />
+        ) : null}
       </View>
       <Exceptions colors={colors} important={card.important} scope={card.scope} />
     </View>
@@ -734,6 +769,90 @@ export function TaskDetails(props: { task: TaskItem; colors: Colors; openAgent: 
   );
 }
 
+const SERIES_OUTCOME: Record<string, string> = { done: "done", failed: "didn't work", "needs-you": "needs you", stopped: "stopped without a word", cancelled: "cancelled", scheduled: "trying again", running: "running" };
+const SERIES_ICON: Record<string, string> = { done: "Check", failed: "TriangleAlert", "needs-you": "CircleAlert", stopped: "CircleAlert", cancelled: "CircleX", scheduled: "RotateCcw", running: "Play" };
+
+/** A recurring task, picked up: the whole rule, the next times, its last runs (each one tap from its run), and its controls. */
+export function SeriesDetails(props: { series: SeriesItem; colors: Colors; openAgent: OpenAgent; onDone: () => void }) {
+  const { series, colors } = props;
+  const { busy, run } = useTaskAction(series.id);
+  const act = async (action: TaskAction["action"]) => {
+    await run(action);
+    props.onDone();
+  };
+  const c = series.controls;
+  const kicker = series.state === "paused" ? "Paused · it runs again when you resume it" : series.next ? `Next run ${series.day === "Today" ? `at ${series.time}` : series.next}` : "No runs left";
+  return (
+    <>
+      <DetailHead colors={colors} kicker={kicker} title={series.text} />
+      <View style={{ gap: 10 }}>
+        <Fact colors={colors} icon="Repeat" tint={colors.accent}>
+          <Text style={factText(colors)}>
+            {series.repeat.charAt(0).toUpperCase() + series.repeat.slice(1)}
+            {series.times ? `, at ${series.times}` : ""}. hopkins starts an agent each time and tells you how it went.
+          </Text>
+        </Fact>
+        {series.upcoming && series.state === "active" ? (
+          <Fact colors={colors} icon="Clock">
+            <Text style={[factText(colors), tabular]}>Next: {series.upcoming}</Text>
+          </Fact>
+        ) : null}
+        {series.running ? (
+          <Fact colors={colors} icon="Play" tint={colors.accent}>
+            <Text style={factText(colors)}>Working on it since {series.running.since}.</Text>
+          </Fact>
+        ) : null}
+        {series.recent.length ? (
+          <Fact colors={colors} icon="History">
+            <View style={{ gap: 6 }}>
+              {series.recent.map((r) => (
+                <View key={r.taskId} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+                  <View style={{ paddingTop: 3 }}>
+                    <Icon name={SERIES_ICON[r.outcome] ?? "Check"} size={12} color={r.outcome === "failed" || r.outcome === "needs-you" || r.outcome === "stopped" ? colors.statusWarning : colors.foregroundMuted} />
+                  </View>
+                  <Text style={[factText(colors), { flex: 1 }]}>
+                    <Text style={tabular}>{r.when}</Text>: {SERIES_OUTCOME[r.outcome] ?? r.outcome}
+                    {r.line ? ` · ${r.line}` : ""}
+                  </Text>
+                  {r.agentId && props.openAgent ? <TextLink colors={colors} label="Open" a11y={`Open the ${r.when} run`} onPress={() => props.openAgent!(r.agentId!)} /> : null}
+                </View>
+              ))}
+            </View>
+          </Fact>
+        ) : (
+          <Fact colors={colors} icon="Sparkles" tint={colors.accent}>
+            <Text style={factText(colors)}>It hasn't run yet.</Text>
+          </Fact>
+        )}
+        {series.skips.length ? (
+          <Fact colors={colors} icon="SkipForward">
+            <View style={{ gap: 4 }}>
+              {series.skips.slice(0, 3).map((k, i) => (
+                <Text key={i} style={factText(colors)}>
+                  Skipped <Text style={tabular}>{k.when}</Text>
+                  {k.count > 1 ? ` (and ${k.count - 1} more)` : ""}: {k.why}
+                </Text>
+              ))}
+            </View>
+          </Fact>
+        ) : null}
+        {series.quiet ? (
+          <Fact colors={colors} icon="BellOff">
+            <Text style={factText(colors)}>Quiet when healthy: a healthy report is kept here, not sent to you.</Text>
+          </Fact>
+        ) : null}
+        {series.scope === "work" ? <Fact colors={colors} icon="Briefcase"><Text style={factText(colors)}>Work</Text></Fact> : null}
+      </View>
+      <ChoiceRow>
+        {c.runNow ? <Button colors={colors} tone="secondary" icon="Play" label="Run now" a11y={`Run ${series.text} now, once more`} disabled={busy} onPress={() => void act("run-now")} /> : null}
+        {c.resume ? <Button colors={colors} tone="primary" icon="Play" label="Resume" disabled={busy} onPress={() => void act("resume")} /> : null}
+        {c.pause ? <Button colors={colors} tone="quiet" icon="Pause" label="Pause" a11y={`Pause ${series.text}`} disabled={busy} onPress={() => void act("pause")} /> : null}
+        {c.cancel ? <Button colors={colors} tone="quiet" label="Stop repeating" a11y={`Stop repeating ${series.text}`} disabled={busy} onPress={() => void act("cancel")} /> : null}
+      </ChoiceRow>
+    </>
+  );
+}
+
 const RUN_HOW: Record<string, string> = { first: "started", retry: "tried again", resume: "started afresh where the last stopped", again: "started again", adopted: "found still at work" };
 const RUN_OUTCOME: Record<string, string> = { done: "done", failed: "didn't work", "needs-you": "asked you", dead: "stopped", cancelled: "cancelled", stopped: "stopped by you", missed: "didn't start" };
 
@@ -832,6 +951,23 @@ export function BasketDetails(props: { entry: BasketEntry; colors: Colors; openA
       ) : (
         <Text style={[type.meta, { color: colors.foregroundMuted }]}>{outcomeLine(entry) ?? "Done."}</Text>
       )}
+      {entry.series && entry.series.runs.length > 1 ? (
+        // A recurring task's day: every run of it, newest first, each one tap from its run.
+        <Fact colors={colors} icon="Repeat" tint={colors.accent}>
+          <View style={{ gap: 6 }}>
+            <Text style={factText(colors)}>{entry.series.runs.length} runs that day:</Text>
+            {entry.series.runs.map((r) => (
+              <View key={r.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+                <Text style={[factText(colors), { flex: 1 }]}>
+                  <Text style={tabular}>{r.time}</Text>: {r.outcome === "failed" ? "didn't work" : r.outcome}
+                  {r.detail ? ` · ${clip(firstLine(r.detail), 110)}` : ""}
+                </Text>
+                {r.agentId && props.openAgent ? <TextLink colors={colors} label="Open" a11y={`Open the run from ${r.time}`} onPress={() => props.openAgent!(r.agentId!)} /> : null}
+              </View>
+            ))}
+          </View>
+        </Fact>
+      ) : null}
       {priceTag(entry.costUsd) ? (
         <Fact colors={colors} icon="Coins">
           <Text style={factText(colors)}>
@@ -848,6 +984,11 @@ export function BasketDetails(props: { entry: BasketEntry; colors: Colors; openA
       ) : null}
     </>
   );
+}
+
+/** The first line of a report. */
+function firstLine(text: string): string {
+  return text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
 }
 
 /** While the first view loads: the platform's spinner, small. */

@@ -1,12 +1,12 @@
 // What the Today screen says, kept apart from how it looks so it can be tested: the
 // headline, the badge count and the timeline all come from here, so they always agree.
 
-import type { TodayItem, TodayView } from "../shared/model";
+import type { SeriesItem, TodayItem, TodayView } from "../shared/model";
 
 export type TaskItem = TodayView["tasks"][number];
 
-/** One line of "Coming up": a reminder that will come back, or a task hopkins will do. */
-export type Upcoming = { kind: "reminder"; at: number; item: TodayItem } | { kind: "task"; at: number; task: TaskItem };
+/** One line of "Coming up": a reminder that will come back, a task hopkins will do, or a recurring task (one row, at its next run). */
+export type Upcoming = { kind: "reminder"; at: number; item: TodayItem } | { kind: "task"; at: number; task: TaskItem } | { kind: "series"; at: number; series: SeriesItem };
 
 const NUMBERS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 
@@ -31,22 +31,40 @@ export function needsYou(view: TodayView): number {
   return view.waiting.length + view.tasks.filter(urgent).length;
 }
 
-/** Reminders to come and tasks hopkins will do, in time order. */
+/** A run of a recurring task that is only starting: its series' row stands for it (one row, never one per run). */
+const starting = (t: TaskItem) => Boolean(t.series) && t.state === "scheduled" && !t.retry && !t.live;
+
+/** Reminders to come, tasks hopkins will do, and recurring tasks (each one row, at its next run), in time order. */
 export function upcoming(view: TodayView): Upcoming[] {
   const reminders: Upcoming[] = [...view.today, ...view.upcoming].map((item) => ({ kind: "reminder", at: item.dueAt ?? 0, item }));
   const tasks: Upcoming[] = view.tasks
-    .filter((t) => t.state === "scheduled" || (t.state === "needs-you" && t.live?.state === "paused"))
+    .filter((t) => (t.state === "scheduled" && !starting(t)) || (t.state === "needs-you" && t.live?.state === "paused"))
     // Queued goes as soon as there is room; paused waits for them, after everything with a time.
     .map((task) => ({ kind: "task", at: task.live?.state === "queued" ? view.generatedAt : task.live?.state === "paused" ? Number.MAX_SAFE_INTEGER : task.dueAt, task }));
-  return [...reminders, ...tasks].sort((a, b) => a.at - b.at);
+  const series: Upcoming[] = (view.series ?? [])
+    .filter((s) => s.state === "paused" || s.nextAt !== null)
+    .map((s) => ({ kind: "series", at: s.state === "paused" ? Number.MAX_SAFE_INTEGER : s.nextAt!, series: s }));
+  return [...reminders, ...tasks, ...series].sort((a, b) => a.at - b.at);
+}
+
+/** Paused: it waits for them, so it is never what comes "next". */
+export function pausedEntry(entry: Upcoming): boolean {
+  return (entry.kind === "task" && entry.task.live?.state === "paused") || (entry.kind === "series" && entry.series.state === "paused");
 }
 
 export function dayOf(entry: Upcoming): string | null {
+  if (entry.kind === "series") return entry.series.state === "paused" ? "Paused" : entry.series.day;
   return (entry.kind === "reminder" ? entry.item.day : entry.task.day) ?? null;
 }
 
 /** "pick up the dry cleaning at 7pm" today; "check the challan, tomorrow at 9am" on another day. */
 export function said(entry: Upcoming): string {
+  if (entry.kind === "series") {
+    const s = entry.series;
+    if (s.state === "paused") return `${s.text} (paused)`;
+    if (!s.day || !s.time) return s.text;
+    return s.day === "Today" ? `${s.text} at ${s.time}` : `${s.text}, ${s.day === "Tomorrow" ? "tomorrow" : s.day} at ${s.time}`;
+  }
   const text = entry.kind === "reminder" ? entry.item.text : entry.task.text;
   const day = dayOf(entry);
   const time = (entry.kind === "reminder" ? entry.item.time : entry.task.time) ?? null;
@@ -65,8 +83,8 @@ export function headline(view: TodayView): { title: string; detail: string | nul
   const reminders = view.waiting.length;
   const tasks = view.tasks.filter(urgent).length;
   const ahead = upcoming(view);
-  // What comes next by itself: a paused run waits for them, so it is never "then".
-  const next = ahead.find((e) => !(e.kind === "task" && e.task.live?.state === "paused")) ?? null;
+  // What comes next by itself: a paused run (or series) waits for them, so it is never "then".
+  const next = ahead.find((e) => !pausedEntry(e)) ?? null;
   if (reminders + tasks > 0) {
     const title =
       reminders && tasks
@@ -86,8 +104,8 @@ export function headline(view: TodayView): { title: string; detail: string | nul
     return { title: `Next: ${said(next)}.`, detail: more > 0 ? `${sentenceCase(number(more))} more later today.` : null };
   }
   if (next) return { title: "Nothing more today.", detail: `Next: ${said(next)}.` };
-  // A paused run is on the table: "nothing is scheduled" would hide it.
-  const paused = view.tasks.filter((t) => t.state === "needs-you" && t.live?.state === "paused").length;
+  // A paused run (or recurring task) is on the table: "nothing is scheduled" would hide it.
+  const paused = view.tasks.filter((t) => t.state === "needs-you" && t.live?.state === "paused").length + (view.series ?? []).filter((s) => s.state === "paused").length;
   if (paused) return { title: "Nothing needs you.", detail: `${sentenceCase(counted(paused, "run is", "runs are"))} paused until you resume ${paused === 1 ? "it" : "them"}.` };
   return { title: "All clear.", detail: view.noticed.length ? null : "Nothing is scheduled." };
 }
@@ -151,4 +169,37 @@ export function answerShown(task: Pick<TaskItem, "state" | "answer">): boolean {
   const a = task.answer;
   if (!a) return false;
   return !(a.state === "picked-up" && task.state !== "running");
+}
+
+/** A recurring task's meta line beside its time: "5 times a day", and the times when it has several. */
+export function seriesMeta(s: Pick<SeriesItem, "repeat" | "times" | "state">, withTimes = false): string {
+  const base = withTimes && s.times ? `${s.repeat} · ${s.times}` : s.repeat;
+  return s.state === "paused" ? `${base} · paused` : base;
+}
+
+/**
+ * How its last run went, in a few words: "last run 11am: all healthy", "skipped 9pm: the previous run
+ * was still going", "running since 4pm". Null before its first run.
+ */
+export function seriesLast(s: Pick<SeriesItem, "last" | "running">): { text: string; tone: "muted" | "warning"; icon: string } | null {
+  if (s.running) return { text: `running since ${s.running.since}`, tone: "muted", icon: "Play" };
+  const last = s.last;
+  if (!last) return null;
+  if (last.kind === "skip") return { text: `skipped ${last.when}${last.line ? `: ${last.line}` : ""}`, tone: "muted", icon: "SkipForward" };
+  switch (last.outcome) {
+    case "done":
+      return { text: `last run ${last.when}: ${last.line ?? "done"}`, tone: "muted", icon: "Check" };
+    case "failed":
+      return { text: `last run ${last.when} didn't work${last.line ? `: ${last.line}` : ""}`, tone: "warning", icon: "TriangleAlert" };
+    case "needs-you":
+      return { text: `the ${last.when} run needs you${last.line ? `: ${last.line}` : ""}`, tone: "warning", icon: "CircleAlert" };
+    case "stopped":
+      return { text: `last run ${last.when} stopped without saying how it went`, tone: "warning", icon: "CircleAlert" };
+    case "cancelled":
+      return { text: `the ${last.when} run was cancelled`, tone: "muted", icon: "CircleX" };
+    case "scheduled":
+      return { text: `trying the ${last.when} run again`, tone: "muted", icon: "RotateCcw" };
+    default:
+      return { text: `last run ${last.when}: ${last.outcome}`, tone: "muted", icon: "Check" };
+  }
 }

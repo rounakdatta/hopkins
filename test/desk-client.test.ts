@@ -47,7 +47,7 @@ describe("the desk's places", () => {
     const desk = deskOf(v);
     expect(desk.hand.map((c) => c.key)).toEqual(["r:r1", "t:t1", "t:t2"]);
     expect(desk.hand).toHaveLength(needsYou(v));
-    expect(desk.table.map((c) => c.key)).toEqual(upcoming(v).map((u) => (u.kind === "reminder" ? `r:${u.item.id}` : `t:${u.task.id}`)));
+    expect(desk.table.map((c) => c.key)).toEqual(upcoming(v).map((u) => (u.kind === "reminder" ? `r:${u.item.id}` : u.kind === "task" ? `t:${u.task.id}` : `s:${u.series.id}`)));
     // Each card is in one place only.
     const keys = [...desk.hand, ...desk.table, ...desk.machine, ...desk.basket].map((c) => c.key);
     expect(new Set(keys).size).toBe(keys.length);
