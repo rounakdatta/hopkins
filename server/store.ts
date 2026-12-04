@@ -70,6 +70,11 @@ function splitTasks(raw: unknown): { raw: unknown; aside: unknown[] } {
   return { raw: { ...(raw as object), tasks: keep }, aside: [...(Array.isArray(earlier) ? earlier : []), ...aside] };
 }
 
+/** A backstop still untouched: scheduled, never started. Once an older hopkins started it, it is an ordinary task. */
+function dormantTask(t: Task): boolean {
+  return t.dormant !== undefined && t.state === "scheduled" && (t.attempts ?? 0) === 0 && !t.agentId;
+}
+
 /** The same for recurring tasks: one this release cannot read is kept aside as it was, never lost. */
 function splitSeries(raw: unknown): { raw: unknown; aside: unknown[] } {
   if (!raw || typeof raw !== "object" || !Array.isArray((raw as { series?: unknown }).series)) return { raw, aside: [] };
@@ -101,6 +106,12 @@ export class Store {
   private aside: unknown[] = [];
   /** Recurring tasks this release could not read, kept as they were (see splitSeries). */
   private seriesAside: unknown[] = [];
+  /**
+   * Each recurring task's backstop, by series id: a one-off kept out of the task list here (nothing
+   * in this release sees it, so nothing shows or starts it) and written into the file's tasks, where
+   * an older hopkins finds it as an ordinary scheduled task.
+   */
+  private dormant = new Map<string, Task>();
   private readonly file: string;
   private readonly backup: string;
   private readonly journal: string;
@@ -133,6 +144,14 @@ export class Store {
         delete (this.state as { seriesAside?: unknown }).seriesAside;
         this.aside = aside;
         this.seriesAside = seriesAside;
+        // A backstop an older hopkins already started (or changed) is an ordinary task now; one still
+        // untouched goes back to being a backstop.
+        this.dormant = new Map();
+        this.state.tasks = this.state.tasks.filter((t) => {
+          if (!dormantTask(t)) return true;
+          this.dormant.set(t.dormant!.series, t);
+          return false;
+        });
         if (aside.length) this.log.warn("some tasks could not be read; they are kept as they are", { count: aside.length });
         if (seriesAside.length) this.log.warn("some recurring tasks could not be read; they are kept as they are", { count: seriesAside.length });
         if (candidate === this.backup) this.log.warn("state restored from backup");
@@ -175,7 +194,8 @@ export class Store {
   }
 
   save(): void {
-    const json = `${JSON.stringify({ ...this.state, ...(this.aside.length ? { tasksAside: this.aside } : {}), ...(this.seriesAside.length ? { seriesAside: this.seriesAside } : {}) })}\n`;
+    const tasks = this.dormant.size ? [...this.state.tasks, ...this.dormant.values()] : this.state.tasks;
+    const json = `${JSON.stringify({ ...this.state, tasks, ...(this.aside.length ? { tasksAside: this.aside } : {}), ...(this.seriesAside.length ? { seriesAside: this.seriesAside } : {}) })}\n`;
     const tmp = `${this.file}.tmp-${process.pid}`;
     const fd = fs.openSync(tmp, "w", 0o600);
     try {
@@ -441,6 +461,17 @@ export class Store {
   }
 
   // --- recurring tasks ---------------------------------------------------------------------
+
+  /** A recurring task's backstop (see `dormant`), or undefined. */
+  backstopOf(seriesId: string): Task | undefined {
+    return this.dormant.get(seriesId);
+  }
+
+  /** Sets (or, with null, drops) a recurring task's backstop. Saved with the next save. */
+  setBackstop(seriesId: string, task: Task | null): void {
+    if (task) this.dormant.set(seriesId, { ...task, dormant: { series: seriesId } });
+    else this.dormant.delete(seriesId);
+  }
 
   series(): readonly Series[] {
     return this.state.series;

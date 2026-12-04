@@ -484,3 +484,81 @@ describe("the views speak of a series once", () => {
 
 // Keeps the typed import used when a test above changes.
 export type { Series };
+
+describe("the backstop: if an older hopkins comes back, the series does not silently stop", () => {
+  const raw = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8"));
+  const backstops = (dir: string) => raw(dir).tasks.filter((t: Task) => t.dormant);
+
+  it("a dormant one-off at the next time: in the file for an older hopkins, invisible to this one", () => {
+    const w = world();
+    const s = w.lyric();
+    const [b] = backstops(w.env.dir);
+    expect(b).toMatchObject({ text: "Lyric accounts auth refresh (backstop)", state: "scheduled", attempts: 0, agentId: null, dueAt: ist("2026-12-04T16:00"), dormant: { series: s.id } });
+    expect(b.instructions.startsWith(`This is the backstop of a recurring task (series ${s.id}): "Lyric accounts auth refresh", 5 times a day, at 1am, 6am, 11am, 4pm and 9pm.`)).toBe(true);
+    expect(b.instructions).toContain(`named "Lyric accounts auth refresh (backstop)" and with this whole text as its brief`);
+    expect(b.instructions.endsWith(LYRIC_BRIEF)).toBe(true);
+    // This release never sees it: not a task, not on any view, never started.
+    expect(w.env.store.tasks().some((t) => t.dormant)).toBe(false);
+    expect(w.env.store.getTask(b.id)).toBeUndefined();
+    const view = buildToday(w.env.store, w.env.reminders, w.env.config(), w.env.clock.now(), { running: true, lastTickAt: null, connected: true, problems: [] }, undefined, w.tasks);
+    expect(view.tasks).toHaveLength(0);
+    expect(comingBetween(w.env.store, w.env.reminders, w.env.config(), w.env.clock.now(), w.env.clock.now(), ist("2026-12-05T00:00")).map((c) => c.text)).toEqual(["Lyric accounts auth refresh"]);
+    // A reload keeps exactly one, still hidden.
+    const again = new Store(w.env.dir, silentLogger);
+    again.load();
+    again.save();
+    expect(backstops(w.env.dir)).toHaveLength(1);
+    expect(again.tasks()).toHaveLength(0);
+  });
+
+  it("moves on with the series, and goes when it pauses, ends or is cancelled", () => {
+    const w = world();
+    const s = w.lyric();
+    w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
+    w.book.tick(w.env.clock.now());
+    expect(backstops(w.env.dir).map((b: Task) => fmt(b.dueAt))).toEqual(["2026-12-04 21:00"]);
+    w.book.pause(s.id);
+    expect(backstops(w.env.dir)).toHaveLength(0);
+    w.book.resume(s.id);
+    expect(backstops(w.env.dir).map((b: Task) => fmt(b.dueAt))).toEqual(["2026-12-04 21:00"]);
+    w.book.cancel(s.id);
+    expect(backstops(w.env.dir)).toHaveLength(0);
+    const r = w.book.create({ text: "count test", instructions: "A harmless test that only reports done.", repeat: { every: "minute", interval: 2, count: 1 }, when: "in 2m" }, w.source, "personal");
+    if (!r.ok) throw new Error(r.error);
+    expect(backstops(w.env.dir)).toHaveLength(1);
+    w.pass(3 * 60_000);
+    expect(w.book.get(r.series.id)!.state).toBe("ended");
+    expect(backstops(w.env.dir)).toHaveLength(0);
+  });
+
+  it("back on this release after an older one ran it: its one-offs are called off, the series runs on, one schedule", () => {
+    const w = world();
+    const s = w.lyric();
+    const file = path.join(w.env.dir, "state.json");
+    const state = raw(w.env.dir);
+    // An older hopkins ran the backstop at 4pm, and its run made the one-offs it was told to.
+    const b = state.tasks.find((t: Task) => t.dormant);
+    b.state = "done";
+    b.attempts = 1;
+    b.agentId = "old-agent";
+    b.report = "Lyric auth: all healthy. hopkins fell back to one-off tasks.";
+    const oneOff = (iso: string) => ({ ...b, id: `t_old${iso.slice(11, 13)}`, state: "scheduled", attempts: 0, agentId: null, report: undefined, dormant: undefined, dueAt: ist(iso) });
+    state.tasks.push(oneOff("2026-12-04T21:00"), oneOff("2026-12-05T01:00"));
+    fs.writeFileSync(file, JSON.stringify(state));
+    const store = new Store(w.env.dir, silentLogger);
+    store.load();
+    expect(store.getTask(b.id)).toMatchObject({ state: "done" }); // started by the older one: an ordinary task now
+    const book = new SeriesBook(store, new Tasks(store, w.env.reminders, w.env.clock, w.env.config), w.env.reminders, w.env.clock, w.env.config, silentLogger, idFactory());
+    w.env.clock.set(new Date(ist("2026-12-04T16:30")).toISOString());
+    book.tick(w.env.clock.now());
+    expect(store.getTask("t_old21")).toMatchObject({ state: "cancelled", error: "hopkins runs the recurring task again" });
+    expect(store.getTask("t_old01")).toMatchObject({ state: "cancelled" });
+    const fresh = raw(w.env.dir).tasks.filter((t: Task) => t.dormant && t.state === "scheduled");
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0].id).not.toBe(b.id);
+    expect(new Set(raw(w.env.dir).tasks.map((t: Task) => t.id)).size).toBe(raw(w.env.dir).tasks.length);
+    // The 4pm job was done by the older hopkins: not run again; the series goes on at 9pm.
+    expect(store.tasks().filter((t) => t.series?.id === s.id)).toHaveLength(0);
+    expect(book.get(s.id)).toMatchObject({ doneUpTo: ist("2026-12-04T16:00"), nextAt: ist("2026-12-04T21:00") });
+  });
+});
