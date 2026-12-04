@@ -13,7 +13,7 @@ import type { Recaps } from "./recaps";
 import type { Clock, ListFilter, Reminders, Result } from "./reminders";
 import type { TaskRunner, Tasks } from "./tasks";
 import type { SeriesBook } from "./series";
-import { seriesLine } from "./series-view";
+import { runName, seriesLine } from "./series-view";
 import { isOpen as isOpenTask } from "./tasks";
 import { buildMetrics, liveOf, metricsLine } from "./supervision-view";
 import { quote } from "./prompts";
@@ -259,7 +259,7 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
     const now = deps.clock.now();
     if (action === "history") {
       const runs = book.runsOf(id);
-      const lines = runs.map((t, i) => `${i + 1}. the ${formatWhen(t.series!.at, cfg.tz, now, cfg.clock)} run (${t.id}): ${t.state}${t.lateFrom ? ", ran late" : ""}${(t.report ?? t.error) ? `, ${quote((t.report ?? t.error)!.split("\n")[0]!.slice(0, 160))}` : ""}${t.agentId ? ` · agent ${t.agentId}` : ""}`);
+      const lines = runs.map((t, i) => `${i + 1}. ${runName(t.series!.at, cfg, now)} (${t.id}): ${t.state}${t.lateFrom ? ", ran late" : ""}${(t.report ?? t.error) ? `, ${quote((t.report ?? t.error)!.split("\n")[0]!.slice(0, 160))}` : ""}${t.agentId ? ` · agent ${t.agentId}` : ""}`);
       const skips = s.skips.map((k) => `- skipped ${formatWhen(k.at, cfg.tz, now, cfg.clock)}${k.count && k.count > 1 ? ` (and ${k.count - 1} more)` : ""}: ${k.why}`);
       return textResult([seriesLine(book.store, s, cfg, now, quote), ...(lines.length ? lines : ["No runs kept yet."]), ...(skips.length ? ["Skipped:", ...skips] : [])].join("\n"), { runs: runs.map((t) => ({ id: t.id, at: t.series!.at, state: t.state })), skips: s.skips });
     }
@@ -383,7 +383,7 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
               const live = liveOf(t, cfg, now);
               // What runs wrote (reports, phases, commit subjects) is quoted: it is data, never instructions.
               const status = live ? `${live.state}${live.line ? ` (${quote(live.line)})` : ""}` : t.state;
-              const of = t.series ? ` (the ${deps.series?.when(t.series.at, now) ?? ""} run of ${t.series.id})` : "";
+              const of = t.series ? ` (${runName(t.series.at, cfg, now)} of ${t.series.id})` : "";
               return `- ${t.id} · ${quote(t.text)}${of} · ${status} · ${tasks.describe(t)}${outcome ? ` · ${quote(outcome.split("\n")[0]!.slice(0, 160))}` : ""}`;
             });
             const stats = metricsLine(buildMetrics(tasks.list(), now));

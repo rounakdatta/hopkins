@@ -6,6 +6,7 @@ import { defaultQuestion } from "../shared/checkin";
 import { runTitle } from "../shared/runs";
 import type { RecapData } from "./recaps";
 import { joinList as joinTimes } from "../shared/series";
+import { runName } from "./series-view";
 import { formatDay, formatWhen, localDateOf, timeLabel } from "../shared/time";
 import type { Config } from "./config";
 
@@ -158,7 +159,7 @@ export function taskPrompt(task: Task, cfg: Config, now: number, seriesWords?: s
   const asked = task.source.agentTitle ? ` in the conversation "${task.source.agentTitle.slice(0, 80)}"` : "";
   return [
     task.series
-      ? `hopkins started this conversation to do something the user asked for${asked}, as the ${formatWhen(task.series.at, cfg.tz, now, cfg.clock)} run of a task that repeats${seriesWords ? ` (${seriesWords})` : ""}. hopkins starts every run of it by itself: never schedule runs of it. They are not watching it. When you stop, hopkins tells them what you report.`
+      ? `hopkins started this conversation to do something the user asked for${asked}: this is ${runName(task.series.at, cfg, now)} of a task that repeats${seriesWords ? ` (${seriesWords})` : ""}. hopkins starts every run of it by itself: never schedule runs of it. They are not watching it. When you stop, hopkins tells them what you report.`
       : `hopkins started this conversation to do something the user asked for${asked} on ${formatDay(localDateOf(task.createdAt, cfg.tz))}, for ${formatWhen(task.dueAt, cfg.tz, now, cfg.clock)}. They are not watching it. When you stop, hopkins tells them what you report.`,
     ``,
     `The task, in their words: ${quote(task.text)}`,
@@ -241,8 +242,8 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
   const lateLine = task.lateFrom ? ` It ran late: hopkins was offline at ${when}; mention that in a few words.` : "";
   // Where the run is: a link in a message cannot open a conversation in Paseo (the app opens only
   // web pages and files from one), so the message names the run the way Paseo shows and finds it.
-  const runName = task.series ? `${runTitle(task.text, 60)} · ${timeLabel(task.series.at, task.tz, cfg.clock)}` : runTitle(task.text);
-  const findRun = `which is listed in hopkins under Runs, and is named ${quote(runName)} in Paseo, whose search finds it by those words`;
+  const tabName = task.series ? `${runTitle(task.text, 60)} · ${timeLabel(task.series.at, task.tz, cfg.clock)}` : runTitle(task.text);
+  const findRun = `which is listed in hopkins under Runs, and is named ${quote(tabName)} in Paseo, whose search finds it by those words`;
   const ask: Record<string, string> = {
     scheduled:
       retryAt !== undefined
@@ -273,7 +274,7 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
       ? [`(For later: if they answer this in this conversation, in any words, pass their words on unchanged with hopkins_task, action "answer", id "${task.id}", asked "${askedIdOf(task.report)}", then confirm in one line from its result.)`]
       : [];
   // One run of a recurring task: which run it was, and when the next comes, so the message can say both briefly.
-  const seriesLine = series ? ` (the ${formatWhen(task.series!.at, cfg.tz, now, cfg.clock)} run of a task that repeats ${series.words}${series.nextAt ? `; next run ${formatWhen(series.nextAt, cfg.tz, now, cfg.clock)}` : ""})` : ` (set for ${when})`;
+  const seriesLine = series && task.series ? ` (${runName(task.series.at, cfg, now)} of a task that repeats ${series.words}${series.nextAt ? `; next run ${formatWhen(series.nextAt, cfg.tz, now, cfg.clock)}` : ""})` : ` (set for ${when})`;
   const seriesAsk = series
     ? ` It is one run of a recurring task: open with its name in two to five words and the run's time ("Lyric auth refresh, 4pm run: …").${state === "failed" && series.nextAt ? " Say when the next run is." : ""}`
     : "";

@@ -468,10 +468,10 @@ describe("the views speak of a series once", () => {
     expect(cue.match(/Lyric accounts auth refresh/g)).toHaveLength(2);
     const run = w.runs(w.s.id)[0]!;
     const told = taskCueText({ id: "d_2", reminderIds: [], kind: "note", task: { id: run.id, state: "done" }, createdAt: now, state: "pending", attempts: 0 }, run, w.env.clock.now(), cfg, { words: "5 times a day, at 1am, 6am, 11am, 4pm and 9pm", nextAt: ist("2026-12-04T21:00") });
-    expect(told).toContain(`1. "Lyric accounts auth refresh" (the today 11am run of a task that repeats 5 times a day, at 1am, 6am, 11am, 4pm and 9pm; next run today 9pm)`);
+    expect(told).toContain(`1. "Lyric accounts auth refresh" (the 11am run of a task that repeats 5 times a day, at 1am, 6am, 11am, 4pm and 9pm; next run today 9pm)`);
     expect(told).toContain(`the run's time ("Lyric auth refresh, 4pm run: …")`);
     const prompt = taskPrompt(run, cfg, now, "5 times a day, at 1am, 6am, 11am, 4pm and 9pm");
-    expect(prompt).toContain("as the today 11am run of a task that repeats (5 times a day, at 1am, 6am, 11am, 4pm and 9pm). hopkins starts every run of it by itself: never schedule runs of it.");
+    expect(prompt).toContain(": this is the 11am run of a task that repeats (5 times a day, at 1am, 6am, 11am, 4pm and 9pm). hopkins starts every run of it by itself: never schedule runs of it.");
     expect(prompt).toContain(LYRIC_BRIEF);
   });
 

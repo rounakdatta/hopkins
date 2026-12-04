@@ -222,3 +222,22 @@ export function parseTaskRepeat(input: string): TaskRepeat | null {
   const plain = parseRepeat(s);
   return plain ? { ...plain } : null;
 }
+
+/**
+ * A report in a few words, for "last run 6am: all healthy": its first line, without a short label
+ * of its own ("Lyric auth: all healthy" → "all healthy"), cut at a word.
+ */
+export function fewWords(text: string | null | undefined, max = 90): string | null {
+  const first = (text ?? "")
+    .split("\n")
+    .map((l) => l.replace(/^[\s>*•-]+/, "").trim())
+    .find(Boolean);
+  if (!first) return null;
+  const m = /^([^:]{2,40}):\s+(.+)$/.exec(first);
+  let line = m && m[1]!.trim().split(/\s+/).length <= 4 ? m[2]! : first;
+  line = line.replace(/\s+/g, " ").trim();
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max + 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut.slice(0, max)).replace(/[\s,;:.–-]+$/, "")}…`;
+}

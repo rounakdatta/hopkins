@@ -4,7 +4,9 @@
 // says the same thing in the same words.
 
 import type { Series, SeriesItem, Task } from "../shared/model";
-import { describeTaskRepeat, joinList, nextTaskOccurrence, type RepeatWords, type TaskRepeat } from "../shared/series";
+import { describeTaskRepeat, fewWords, joinList, nextTaskOccurrence, type RepeatWords, type TaskRepeat } from "../shared/series";
+
+export { fewWords };
 import { dayLabel, formatWhen, parseLocalIso, timeLabel } from "../shared/time";
 import type { Config } from "./config";
 import type { Store } from "./store";
@@ -19,6 +21,14 @@ export function wordsOf(s: Series, cfg: Config): RepeatWords {
 export function whenText(instant: number, cfg: Config, now: number): string {
   const w = formatWhen(instant, cfg.tz, now, cfg.clock);
   return w.startsWith("today ") ? w.slice(6) : w;
+}
+
+/** Which run of a series, as people say it: "the 4pm run", "yesterday's 9pm run", "the run of Tue 1 Dec, 10am". */
+export function runName(at: number, cfg: Config, now: number): string {
+  const w = formatWhen(at, cfg.tz, now, cfg.clock);
+  if (w.startsWith("today ")) return `the ${w.slice(6)} run`;
+  if (w.startsWith("yesterday ")) return `yesterday's ${w.slice(10)} run`;
+  return `the run of ${w}`;
 }
 
 /** The times it runs between two instants (after `now`), as long as it is active; at most `max`. */
@@ -40,25 +50,6 @@ export function timesBetween(s: Series, start: number, end: number, now: number,
 
 /** "11am, 4pm and 9pm". */
 export const joinTimes = joinList;
-
-/**
- * A report in a few words, for "last run 6am: all healthy": its first line, without a short label
- * of its own ("Lyric auth: all healthy" → "all healthy"), cut at a word.
- */
-export function fewWords(text: string | null | undefined, max = 90): string | null {
-  const first = (text ?? "")
-    .split("\n")
-    .map((l) => l.replace(/^[\s>*•-]+/, "").trim())
-    .find(Boolean);
-  if (!first) return null;
-  const m = /^([^:]{2,40}):\s+(.+)$/.exec(first);
-  let line = m && m[1]!.trim().split(/\s+/).length <= 4 ? m[2]! : first;
-  line = line.replace(/\s+/g, " ").trim();
-  if (line.length <= max) return line;
-  const cut = line.slice(0, max + 1);
-  const space = cut.lastIndexOf(" ");
-  return `${(space > max * 0.6 ? cut.slice(0, space) : cut.slice(0, max)).replace(/[\s,;:.–-]+$/, "")}…`;
-}
 
 /** Every run of a series kept whole, newest first. */
 export function runsOfSeries(store: Store, id: string): Task[] {
