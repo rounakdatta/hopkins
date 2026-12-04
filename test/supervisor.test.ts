@@ -329,7 +329,7 @@ describe("answers from anywhere", () => {
     const card = sim.view().tasks.find((t) => t.id === id)!;
     expect(card).toMatchObject({ state: "needs-you", question: "Merge PR #12 now?", controls: { answer: true } });
     const r = await sim.runner.answer(id, "go", "today");
-    expect(r).toMatchObject({ ok: true, message: 'Passed on to "merge the PR": it is working on it.' });
+    expect(r).toMatchObject({ ok: true, message: 'Passed on to “merge the PR”: it is working on it.' });
     const agent = sim.agentsOf(id)[0]!;
     expect(agent.told.at(-1)).toBe("go");
     await sim.run(MIN);

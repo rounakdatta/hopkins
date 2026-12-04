@@ -95,7 +95,7 @@ describe("answering a task in its run", () => {
     expect(answered.report).toBeUndefined(); // the question is not shown under the spinner
     const view = w.view();
     expect(view.tasks.find((t) => t.id === task.id)).toMatchObject({ state: "running", report: null });
-    expect(headline(view).title).toBe("A reminder is waiting on you.");
+    expect(headline(view).title).toBe("A reminder needs you.");
     expect(needsYou(view)).toBe(1);
     expect(w.told.map((t) => t.state)).toEqual(["needs-you"]); // nothing to tell yet
 
@@ -658,14 +658,14 @@ describe("the whole plugin, when they answer a task in its run", () => {
       await p.fire("agent.turn.before", { agent: { id: "run-1", background: true }, turnId: "turn-2" });
       const answered = await p.until((v) => card(v)?.state === "running");
       expect(card(answered)).toMatchObject({ state: "running", report: null });
-      expect(headline(answered).title).toBe("A reminder is waiting on you.");
+      expect(headline(answered).title).toBe("A reminder needs you.");
       expect(needsYou(answered)).toBe(1);
 
       // The turn ends with the agent's report: done, on every view, and told once in the conversation.
       p.endTurn({ status: "idle", lastMessage: report("done", "Merged and deployed; the polaroids no longer zoom.") });
       const done = await p.until((v) => card(v)?.state === "done");
       expect(card(done)?.report).toBe("Merged and deployed; the polaroids no longer zoom.");
-      expect(headline(done).title).toBe("A reminder is waiting on you.");
+      expect(headline(done).title).toBe("A reminder needs you.");
       const saved = JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8")) as { deliveries: { task?: { id: string; state: string } }[] };
       expect(saved.deliveries.filter((d) => d.task?.id === "t_qf45xh").map((d) => d.task!.state)).toEqual(["done"]);
     } finally {

@@ -127,7 +127,7 @@ export function Review(props: {
         toast.error(`Couldn't undo: ${result.message}.`);
       }
     } catch {
-      toast.error("Couldn't reach hopkins to undo. Try again in a moment.");
+      toast.error("Couldn't reach hopkins. Try again in a moment.");
     } finally {
       setBusy(false);
     }
@@ -319,7 +319,7 @@ export function Review(props: {
 
       {Platform.OS === "web" && !compact && item ? (
         <Text style={[type.small, { color: colors.foregroundMuted, textAlign: "center" }]}>
-          Enter keep · T time · D done · X not needed · → skip · U undo · Esc back
+          Enter remind me · T pick a time · D already done · X not needed · → skip · U undo · Esc back
         </Text>
       ) : null}
       </View>

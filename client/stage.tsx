@@ -262,12 +262,13 @@ export function Paper(props: {
           borderRadius: 12,
           borderWidth: 1,
           borderColor: arrived ? colors.accent : props.tone === "front" ? fade(colors.foreground, dark ? 0.22 : 0.16) : colors.border,
-          padding: props.padding ?? 14,
+          padding: props.padding ?? 12,
           opacity: hidden ? 0 : 1,
           ...shadow(hover && !pressed ? 2 : 1, dark),
-          transform: [{ translateY: hover && !pressed ? -1 : 0 }, { scale: pressed ? 0.985 : 1 }],
+          // With reduced motion nothing moves, hover and press included: the shadow alone says it.
+          transform: stage?.reduced ? [] : [{ translateY: hover && !pressed ? -1 : 0 }, { scale: pressed ? 0.985 : 1 }],
         },
-        Platform.OS === "web" ? { cursor: "pointer", transitionProperty: "transform, box-shadow, border-color", transitionDuration: "160ms", transitionTimingFunction: "ease-out" } : null,
+        Platform.OS === "web" ? { cursor: "pointer", ...(stage?.reduced ? {} : { transitionProperty: "transform, box-shadow, border-color", transitionDuration: "160ms", transitionTimingFunction: "ease-out" }) } : null,
         props.style,
       ]}
     >
@@ -313,7 +314,7 @@ function Ghost(props: { ghost: { key: string; from: Rect; to: Rect; label: strin
         borderWidth: 1,
         borderColor: props.colors.border,
         backgroundColor: props.colors.surface1,
-        padding: 14,
+        padding: 12,
         overflow: "hidden",
         ...shadow(3, dark),
         transform: [

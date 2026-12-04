@@ -131,7 +131,7 @@ Checks a task can name besides `gpg`, `net:` and `file:` live in `checks.json` i
 
 ## Privacy
 
-- **Reminders stay on your machine,** in `$PASEO_HOME/plugin-data/hopkins/`: files `0600`, folder `0700`. Text leaves the machine only through the models you chose:
+- **Reminders stay on your machine,** in `$PASEO_HOME/plugin-data/hopkins/`: files `0600`, folder `0700`. What finished work no longer needs in the state file moves to `archive/` in the same folder, append-only, nothing deleted: a task's brief three days after it finished, a message's text three days after it went out, and tasks past the last hundred finished. Text leaves the machine only through the models you chose:
   - the hopkins conversation's model sees the reminders it writes about, and a task's agent sees its brief;
   - with a model key set, that model sees what noticing reads (what you typed), the one-time import's excerpts, and a failed task's description, the start of its brief and the failure (to decide a retry).
 - **Watching runs only reads.** hopkins reads the times of a Claude Code run's session files and the last part of its own, a progress file or repository the task names (`git log -1`), and the host's load and memory. A task's checks run before it starts: `gpg` asks the local GPG agent, `net:<url>` sends a HEAD request to that address, and checks of your own run the shell commands you wrote into `checks.json` on the host.

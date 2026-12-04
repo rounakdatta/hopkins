@@ -1,6 +1,6 @@
 // Builds the Today view the app renders.
 
-import type { BackfillState, Reminder, TodayItem, TodayView } from "../shared/model";
+import type { BackfillState, NoticedItem, Reminder, TodayItem, TodayView } from "../shared/model";
 import type { Suggestions } from "./noticing";
 import { addDays, dayLabel, formatClock, formatLocalDate, localDateOf, longDate, timeLabel, weekdayOf, zonedToInstant, formatWhen } from "../shared/time";
 import type { Config } from "./config";
@@ -50,6 +50,24 @@ export interface NoticingView {
   suggestions: Suggestions;
   available: boolean;
   backfill: BackfillState;
+}
+
+/** How many noticed things Today carries (the deck's top card and two edges), and the most the review lists. */
+const NOTICED_ON_TODAY = 3;
+const NOTICED_MAX = 200;
+
+/** The noticed things waiting for a decision, as the app shows them: the first `limit`. */
+export function noticedItems(noticing: NoticingView | undefined, limit = NOTICED_MAX): NoticedItem[] {
+  return (noticing?.suggestions.open() ?? []).slice(0, Math.min(limit, NOTICED_MAX)).map((s) => ({
+    id: s.id,
+    text: s.text,
+    when: s.when,
+    whenLabel: noticing!.suggestions.whenLabel(s),
+    why: s.why,
+    origin: s.origin,
+    source: s.sourceTitle,
+    scope: s.scope,
+  }));
 }
 
 export function buildToday(store: Store, reminders: Reminders, cfg: Config, now: number, health: Health, noticing?: NoticingView, tasks?: Tasks): TodayView {
@@ -118,16 +136,10 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
     counts: { waiting: waiting.length, today: today.length },
     snoozeOptions: snoozeOptions(cfg, now),
     recaps: { morning: recaps.morning, evening: recaps.evening },
-    noticed: (noticing?.suggestions.open() ?? []).slice(0, 200).map((s) => ({
-      id: s.id,
-      text: s.text,
-      when: s.when,
-      whenLabel: noticing!.suggestions.whenLabel(s),
-      why: s.why,
-      origin: s.origin,
-      source: s.sourceTitle,
-      scope: s.scope,
-    })),
+    // The deck shows the first card and the count: Today carries a few, the review asks for all.
+    noticed: noticedItems(noticing, NOTICED_ON_TODAY),
+    noticedCount: Math.min(NOTICED_MAX, noticing?.suggestions.open().length ?? 0),
+    noticedKey: store.noticedKey(),
     noticing: { available: noticing?.available ?? false, backfill: noticing?.backfill ?? store.backfill() },
     // The brief stays on the host; the app gets what to show.
     // The list is capped, but never past what needs them or what is running: the badge, the hand

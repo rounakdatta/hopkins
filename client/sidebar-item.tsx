@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { useSubscription, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import type { TodayView } from "../shared/model";
-import { todayWatch } from "../shared/rpc";
+import { useTodayFeed } from "./live";
 import { tabular } from "./theme";
 import { needsYou } from "./words";
 import { FocusReport } from "./focus-report";
@@ -14,7 +14,8 @@ import { FocusReport } from "./focus-report";
  */
 export function SidebarItem(props: PluginSidebarItemProps) {
   const [view, setView] = useState<TodayView | null>(null);
-  useSubscription(todayWatch, {}, setView);
+  // The app's one feed of the Today view: the Today screen opens on what it last brought.
+  useTodayFeed(props.host?.id ?? "", setView);
   const colors = props.theme.colors;
   const count = view ? needsYou(view) : 0;
   const problem = (view?.health.problems.length ?? 0) > 0;

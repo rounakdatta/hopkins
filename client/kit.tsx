@@ -3,9 +3,11 @@
 // beside conversations, so it should read like a well-kept list, not a dashboard.
 
 import { Children, isValidElement, useState, type ReactNode } from "react";
+export { sameProps } from "./same";
+
 import { ActivityIndicator, Platform, Pressable, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { space, tabular, type Colors } from "./theme";
+import { space, tabular, touch, type Colors } from "./theme";
 
 export const type = {
   headline: { fontSize: 22, lineHeight: 28, fontWeight: "600" as const, letterSpacing: -0.2 },
@@ -18,9 +20,9 @@ export const type = {
 /** A titled group: the title is a plain label, never a banner. */
 export function Section(props: { colors: Colors; title: string; count?: number; trailing?: ReactNode; children: ReactNode }) {
   return (
-    <View style={{ gap: space.s }} accessibilityRole="summary" accessibilityLabel={props.count !== undefined ? `${props.title}, ${props.count}` : props.title}>
+    <View style={{ gap: space.s }}>
       <View style={{ flexDirection: "row", alignItems: "baseline", gap: space.s, paddingHorizontal: 2 }}>
-        <Text style={[type.section, { color: props.colors.foregroundMuted, flex: 1 }]}>
+        <Text accessibilityRole="header" accessibilityLabel={props.count !== undefined ? `${props.title}, ${props.count}` : props.title} style={[type.section, { color: props.colors.foregroundMuted, flex: 1 }]}>
           {props.title}
           {props.count !== undefined ? <Text style={[tabular, { fontWeight: "400" }]}>{`  ${props.count}`}</Text> : null}
         </Text>
@@ -49,6 +51,7 @@ export function Fold(props: { colors: Colors; title: string; count?: number; sum
         onPress={() => setOpen(!open)}
         onHoverIn={() => setHover(true)}
         onHoverOut={() => setHover(false)}
+        hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
         style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 2, alignSelf: "flex-start" }}
       >
         <Icon name={open ? "ChevronDown" : "ChevronRight"} size={15} color={hover ? props.colors.foreground : props.colors.foregroundMuted} />
@@ -130,6 +133,7 @@ export function Button(props: {
       onPress={props.onPress}
       onHoverIn={() => setHover(true)}
       onHoverOut={() => setHover(false)}
+      hitSlop={props.compact ? (Platform.OS === "web" ? 2 : 6) : undefined}
       style={{
         minHeight: props.compact ? 32 : Platform.OS === "web" ? 36 : 44,
         paddingHorizontal: tone === "link" ? space.xs : space.m,
@@ -191,8 +195,8 @@ export function CompleteRing(props: { colors: Colors; label: string; onPress: ()
  * Something is happening: the platform's own spinner, sized for where it sits. (The plugin kit's
  * Loading is a whole-panel placeholder with its own label; it does not fit in a row.)
  */
-export function Spinner(props: { color: string; large?: boolean }) {
-  return <ActivityIndicator size={props.large ? "large" : "small"} color={props.color} accessibilityLabel="Working" />;
+export function Spinner(props: { color: string; large?: boolean; label?: string }) {
+  return <ActivityIndicator size={props.large ? "large" : "small"} color={props.color} accessibilityLabel={props.label ?? "Loading"} />;
 }
 
 /** A small label for the exceptional ("work"); personal is the default, so it never gets one. */
@@ -210,5 +214,44 @@ export function ChoiceRow(props: { children: ReactNode; label?: string }) {
     <View accessibilityLabel={props.label} style={{ flexDirection: "row", flexWrap: "wrap", gap: space.s }}>
       {props.children}
     </View>
+  );
+}
+
+/**
+ * A pill for a quick answer: Yes / Not today on a check-in, Yes / No to a run's question. One shape,
+ * one size, wherever an answer is one tap. `role`: "radio" in a group that keeps the answer, else a button.
+ */
+export function Choice(props: { colors: Colors; text: string; a11y: string; icon?: string; primary?: boolean; selected?: boolean; disabled?: boolean; role?: "radio" | "button"; onPress: () => void }) {
+  const { colors } = props;
+  const [hover, setHover] = useState(false);
+  const fill = props.primary ? colors.accent : hover ? colors.surface2 : "transparent";
+  const ink = props.primary ? colors.accentForeground : colors.foreground;
+  return (
+    <Pressable
+      accessibilityRole={props.role ?? "radio"}
+      accessibilityState={props.role === "button" ? { disabled: Boolean(props.disabled) } : { checked: Boolean(props.selected), disabled: Boolean(props.disabled) }}
+      accessibilityLabel={props.a11y}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      onHoverIn={() => setHover(true)}
+      onHoverOut={() => setHover(false)}
+      style={{
+        minHeight: touch,
+        minWidth: 88,
+        paddingHorizontal: 18,
+        borderRadius: touch / 2,
+        borderWidth: props.primary ? 0 : 1,
+        borderColor: colors.border,
+        backgroundColor: fill,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 6,
+        opacity: props.disabled ? 0.5 : props.primary && hover ? 0.92 : 1,
+      }}
+    >
+      {props.icon ? <Icon name={props.icon} size={15} color={ink} /> : null}
+      <Text style={{ fontSize: 15, fontWeight: props.primary ? "600" : "500", color: ink }}>{props.text}</Text>
+    </Pressable>
   );
 }

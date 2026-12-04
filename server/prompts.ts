@@ -265,7 +265,7 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
     missed:
       task.by !== undefined && now >= task.by
         ? `Tell them it did not run: hopkins was offline at ${when}, and its deadline (${formatWhen(task.by, cfg.tz, now, cfg.clock)}) passed before it could. One or two short lines.`
-        : `Tell them it did not start at ${when} because hopkins was offline then, and that they can say "run it now" or cancel it from hopkins's Today screen. One or two short lines.`,
+        : `Tell them it did not start at ${when} because hopkins was offline then, and that they can tap Do it now or cancel it on hopkins's Today screen. One or two short lines.`,
   };
   // When they reply here, the conversation passes the answer on: it needs the task's id for that.
   // The question's mark goes with the answer: if the run has asked something else by then, hopkins says so instead.

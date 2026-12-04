@@ -4,7 +4,7 @@
 
 import type { Delivery, RecapKind, Reminder, Task } from "../shared/model";
 import type { Config } from "./config";
-import { formatWhen, zonedParts } from "../shared/time";
+import { formatWhen, zonedParts, whenPhrase } from "../shared/time";
 import { errorText, type Logger } from "./log";
 import { cueText, noteCueText, quote, recapCueText, taskCueText } from "./prompts";
 import { wordsOf } from "./series-view";
@@ -244,7 +244,7 @@ export class DeliveryQueue {
           task.state === "done"
             ? `done${report ? `: ${quote(report)}` : ""}`
             : task.state === "scheduled" && d.task.retryAt !== undefined
-              ? `didn't work${report ? ` (${quote(report)})` : ""}; trying again at ${formatWhen(d.task.retryAt, cfg.tz, now, cfg.clock)}`
+              ? `didn't work${report ? ` (${quote(report)})` : ""}; trying again ${whenPhrase(d.task.retryAt, cfg.tz, now, cfg.clock)}`
               : task.state === "missed"
                 ? "didn't start: hopkins was offline then"
                 : task.state;
