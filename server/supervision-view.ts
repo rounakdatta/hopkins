@@ -102,8 +102,10 @@ export function questionOf(task: Task): string | null {
 }
 
 export interface Metrics {
-  /** Tasks with at least one run in the window. */
+  /** Tasks with at least one run in the window (a recurring task counts once). */
   tasks: number;
+  /** The same counting each run of a recurring task (more than `tasks` only when one ran). */
+  seriesRuns: number;
   runs: number;
   done: number;
   failed: number;
@@ -127,7 +129,9 @@ export function buildMetrics(tasks: readonly Task[], now: number, days = 7): Met
     .sort((a, b) => a - b);
   const median = durations.length ? durations[Math.floor((durations.length - 1) / 2)]! : null;
   return {
-    tasks: recent.length,
+    // A recurring task is one task, however many times it ran (its runs are counted below).
+    tasks: new Set(recent.map((t) => t.series?.id ?? t.id)).size,
+    seriesRuns: recent.length,
     runs: recent.reduce((n, t) => n + (t.runs?.length ?? 0), 0),
     done: recent.filter((t) => t.state === "done").length,
     failed: recent.filter((t) => t.state === "failed").length,
@@ -143,8 +147,10 @@ export function buildMetrics(tasks: readonly Task[], now: number, days = 7): Met
 /** "Last 7 days: 12 tasks · 9 done · 1 didn't work · 2 working · median 48 min · longest 6h 12m · picked up again 3 times". */
 export function metricsLine(m: Metrics): string | null {
   if (m.tasks === 0) return null;
+  // A recurring task is one task: how many times its runs went is said beside the count, only then.
+  const runs = m.seriesRuns > m.tasks ? ` (${m.seriesRuns} runs)` : "";
   const parts = [
-    `${m.tasks} ${m.tasks === 1 ? "task" : "tasks"}`,
+    `${m.tasks} ${m.tasks === 1 ? "task" : "tasks"}${runs}`,
     m.done ? `${m.done} done` : null,
     m.failed ? `${m.failed} didn't work` : null,
     m.working ? `${m.working} working` : null,

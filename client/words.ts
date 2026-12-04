@@ -172,7 +172,7 @@ export function answerShown(task: Pick<TaskItem, "state" | "answer">): boolean {
 }
 
 /** A recurring task's meta line beside its time: "5 times a day", and the times when it has several. */
-export function seriesMeta(s: Pick<SeriesItem, "repeat" | "times" | "state">, withTimes = false): string {
+export function seriesMeta(s: Pick<SeriesItem, "repeat" | "times" | "state">, withTimes = true): string {
   const base = withTimes && s.times ? `${s.repeat} · ${s.times}` : s.repeat;
   return s.state === "paused" ? `${base} · paused` : base;
 }

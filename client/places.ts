@@ -3,6 +3,7 @@
 // headline, and the cards that travelled since the last look.
 
 import { answerLabel } from "../shared/checkin";
+import { fewWords } from "../shared/series";
 import type { BasketEntry, MachineItem, TodayItem, TodayView } from "../shared/model";
 import { pausedEntry, said, upcoming, type TaskItem, type Upcoming } from "./words";
 
@@ -121,9 +122,9 @@ export function outcomeLine(entry: BasketEntry): string | null {
       return entry.answer !== null && entry.answer !== undefined ? answerLabel(entry.answer) : null;
     case "done":
       if (entry.kind === "task") {
-        const line = entry.detail ? clip(firstSentence(entry.detail), 160) : null;
         const runs = entry.series?.runs.length ?? 1;
-        return runs > 1 ? `${runs} runs today · last: ${line ?? "done"}` : line;
+        if (runs > 1) return `${runs} runs today · last: ${clip(fewWords(entry.detail) ?? "done", 140)}`;
+        return entry.detail ? clip(firstSentence(entry.detail), 160) : null;
       }
       return entry.repeat ? "Done for this time" : null;
     case "held":
