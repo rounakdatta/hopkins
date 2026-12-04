@@ -3,7 +3,7 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { CheckinCardSchema } from "./checkin";
-import { AnswerActionSchema, DayPileSchema, DaysViewSchema, ReminderActionSchema, SuggestionActionSchema, TaskActionSchema, TaskAnswerSchema, TodayViewSchema } from "./model";
+import { AnswerActionSchema, DayPileSchema, DaysViewSchema, NoticedItemSchema, ReminderActionSchema, SuggestionActionSchema, TaskActionSchema, TaskAnswerSchema, TodayViewSchema } from "./model";
 import { RunsViewSchema } from "./runs";
 
 export const todayRpc = defineRpc({
@@ -29,6 +29,13 @@ export const recapsRpc = defineRpc({
   name: "hopkins.recaps",
   input: z.object({ morning: z.string().nullable().optional(), evening: z.string().nullable().optional() }),
   output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+/** Every noticed thing waiting for a decision, for the review (Today carries only the first few). */
+export const noticedRpc = defineRpc({
+  name: "hopkins.noticed",
+  input: z.object({}),
+  output: z.object({ items: z.array(NoticedItemSchema) }),
 });
 
 export const suggestionRpc = defineRpc({

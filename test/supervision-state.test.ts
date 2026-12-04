@@ -95,10 +95,12 @@ describe("the state file", () => {
     env.store.save();
     expect(env.store.tasks()).toHaveLength(100);
     const dir = path.join(env.dir, "archive");
-    const lines = fs.readdirSync(dir).flatMap((f) => fs.readFileSync(path.join(dir, f), "utf8").trim().split("\n"));
-    const archived = lines.map((l) => (JSON.parse(l) as { task: Task }).task);
-    expect(archived.map((t) => t.id)).toEqual(["t_0", "t_1", "t_2"]);
-    expect(archived[0]!.instructions).toContain("brief 0");
+    const read = (prefix: string) => fs.readdirSync(dir).filter((f) => f.startsWith(prefix)).flatMap((f) => fs.readFileSync(path.join(dir, f), "utf8").trim().split("\n")).map((l) => JSON.parse(l));
+    const archived = read("tasks-").map((l: { task: Task }) => l.task);
+    expect(archived.map((t: Task) => t.id)).toEqual(["t_0", "t_1", "t_2"]);
+    // Every brief is still somewhere whole: in the record, or (finished long ago) in the briefs archive.
+    const briefs = new Map((read("briefs-") as { id: string; instructions: string }[]).map((b) => [b.id, b.instructions]));
+    for (const t of [...archived, ...env.store.tasks()]) expect(t.instructions || briefs.get(t.id)).toBe(`brief ${t.id.slice(2)} `.repeat(5));
   });
 });
 

@@ -2,7 +2,7 @@
 // A face uses the reminder's own words, never rewritten; the care is in what else sits on it,
 // which is only what helps at a glance. Everything else waits in the picked-up card.
 
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
@@ -11,7 +11,7 @@ import type { BasketEntry, MachineItem, PileCard, SeriesItem, TaskAction, TodayI
 import { joinList } from "../shared/series";
 import { backfillRpc, taskAnswerRpc, taskRpc } from "../shared/rpc";
 import { Answer, lastMood, Record, useAnswer } from "./checkin";
-import { Button, ChoiceRow, CompleteRing, Spinner, Tag, type } from "./kit";
+import { Button, ChoiceRow, CompleteRing, sameProps, Spinner, Tag, type } from "./kit";
 import { clip, machineSince, outcomeLine, outcomeTitle, priceTag } from "./places";
 import { fade, space, tabular, type Colors } from "./theme";
 import { answerShown, seriesLast, seriesMeta, spokenAt, yesNoQuestion, type TaskItem } from "./words";
@@ -114,7 +114,7 @@ function SnoozeChoices(props: { colors: Colors; options: TodayView["snoozeOption
 // --- faces: in your hand --------------------------------------------------------------------------
 
 /** A reminder that went out: the ring marks it done, "Later" moves it, the rest is one tap away. */
-export function WaitingFace(props: { item: TodayItem; colors: Colors; busy: boolean; act: Act; snoozeOptions: TodayView["snoozeOptions"]; compact: boolean }) {
+function WaitingFaceView(props: { item: TodayItem; colors: Colors; busy: boolean; act: Act; snoozeOptions: TodayView["snoozeOptions"]; compact: boolean }) {
   const { item, colors } = props;
   const [snoozing, setSnoozing] = useState(false);
   const meta = [`was due ${item.wasDue ?? item.when}`, item.source ? `from ${item.source}` : null].filter(Boolean).join(" · ");
@@ -153,7 +153,7 @@ export function WaitingFace(props: { item: TodayItem; colors: Colors; busy: bool
 }
 
 /** A check-in that went out: its question, and the answer one tap (or one drag) away, on the card. */
-export function AskFace(props: { item: TodayItem; ask: CheckinBrief; colors: Colors; busy: boolean; act: Act; snoozeOptions: TodayView["snoozeOptions"]; compact: boolean }) {
+function AskFaceView(props: { item: TodayItem; ask: CheckinBrief; colors: Colors; busy: boolean; act: Act; snoozeOptions: TodayView["snoozeOptions"]; compact: boolean }) {
   const { item, ask, colors } = props;
   const { busy, send } = useAnswer();
   const [optimistic, setOptimistic] = useState<AnswerValue | null>(null);
@@ -239,7 +239,7 @@ export function taskStatus(task: TaskItem): string {
 }
 
 /** A task that needs you: what it asks, and the way to answer it, right on the card. */
-export function TaskHandFace(props: { task: TaskItem; colors: Colors; openAgent: OpenAgent }) {
+function TaskHandFaceView(props: { task: TaskItem; colors: Colors; openAgent: OpenAgent }) {
   const { task, colors } = props;
   const { busy, run } = useTaskAction(task.id);
   const openRun = task.agentId && props.openAgent ? () => props.openAgent!(task.agentId!) : null;
@@ -414,7 +414,7 @@ function SeriesComing(props: { colors: Colors; series: SeriesItem }) {
 }
 
 /** A card coming up: its time on top, its words, and only the marks that help at a glance. */
-export function ComingFace(props: { colors: Colors } & ({ kind: "reminder"; item: TodayItem } | { kind: "task"; task: TaskItem } | { kind: "series"; series: SeriesItem })) {
+function ComingFaceView(props: { colors: Colors } & ({ kind: "reminder"; item: TodayItem } | { kind: "task"; task: TaskItem } | { kind: "series"; series: SeriesItem })) {
   const { colors } = props;
   if (props.kind === "series") return <SeriesComing colors={colors} series={props.series} />;
   const time = props.kind === "reminder" ? props.item.time : props.task.time;
@@ -456,7 +456,7 @@ export function ComingFace(props: { colors: Colors } & ({ kind: "reminder"; item
 const HOLD_ICON: Record<string, string> = { resuming: "RotateCcw", limit: "Timer", queued: "Hourglass", paused: "Pause", "sign-in": "KeyRound", prereq: "KeyRound", permission: "KeyRound" };
 
 /** A card in the machine: what is being done, and since when. The drum above is its spinner. */
-export function MachineFace(props: { item: MachineItem; colors: Colors; ink?: string }) {
+function MachineFaceView(props: { item: MachineItem; colors: Colors; ink?: string }) {
   const { item, colors } = props;
   const since = machineSince(item);
   return (
@@ -517,7 +517,7 @@ function Stamp(props: { colors: Colors; usd: number | undefined }) {
 }
 
 /** A card in the basket: its words, when it landed, and how it went in one line. */
-export function BasketFace(props: { entry: BasketEntry; colors: Colors; full?: boolean }) {
+function BasketFaceView(props: { entry: BasketEntry; colors: Colors; full?: boolean }) {
   const { entry, colors } = props;
   // Opened in a day's pile, a task's card shows its whole report in place of the first sentence.
   const whole = props.full && entry.kind === "task" && entry.detail ? (entry.outcome === "failed" ? `Didn't work: ${entry.detail}` : entry.detail) : null;
@@ -554,7 +554,7 @@ export function BasketFace(props: { entry: BasketEntry; colors: Colors; full?: b
 }
 
 /** A day's coming card in a pile picked up from Week or Month: compact, its time first. */
-export function PileFace(props: { card: PileCard; colors: Colors }) {
+function PileFaceView(props: { card: PileCard; colors: Colors }) {
   const { card, colors } = props;
   return (
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.m }}>
@@ -860,7 +860,7 @@ export function SeriesDetails(props: { series: SeriesItem; colors: Colors; openA
 }
 
 const RUN_HOW: Record<string, string> = { first: "started", retry: "tried again", resume: "started afresh where the last stopped", again: "started again", adopted: "found still at work" };
-const RUN_OUTCOME: Record<string, string> = { done: "done", failed: "didn't work", "needs-you": "asked you", dead: "stopped", cancelled: "cancelled", stopped: "stopped by you", missed: "didn't start" };
+const RUN_OUTCOME: Record<string, string> = { done: "done", failed: "didn't work", "needs-you": "needed you", dead: "stopped", cancelled: "cancelled", stopped: "stopped by you", missed: "didn't start" };
 
 /** Every run the task started, oldest first: how each began, how often it was picked up again, how it ended. */
 function RunHistory(props: { colors: Colors; runs: NonNullable<TaskItem["runs"]> }) {
@@ -1024,3 +1024,12 @@ export function TextLink(props: { colors: Colors; label: string; a11y?: string; 
     </Pressable>
   );
 }
+
+// Each card face draws again only when its own data changed (a newer view of the same card is not a change).
+export const WaitingFace = memo(WaitingFaceView, sameProps);
+export const AskFace = memo(AskFaceView, sameProps);
+export const TaskHandFace = memo(TaskHandFaceView, sameProps);
+export const ComingFace = memo(ComingFaceView, sameProps);
+export const MachineFace = memo(MachineFaceView, sameProps);
+export const BasketFace = memo(BasketFaceView, sameProps);
+export const PileFace = memo(PileFaceView, sameProps);

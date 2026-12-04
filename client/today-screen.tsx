@@ -5,14 +5,15 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { useRpc, useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, SettingsCard, SettingsSelect, SettingsSwitch, useToast } from "@getpaseo/plugin/client/ui";
 import type { TodayItem, TodayView } from "../shared/model";
-import { actRpc, recapsRpc, todayWatch } from "../shared/rpc";
+import { actRpc, recapsRpc } from "../shared/rpc";
+import { latestToday, onToday, TodayFeed, useNoticedList, useTodayStatus } from "./live";
 import type { CheckinBrief } from "../shared/checkin";
 import { BasketDetails, MachineDetails, ReminderDetails, SeriesDetails, TaskDetails, type Act } from "./cards";
 import { Record } from "./checkin";
-import { DayDesk, modeFor } from "./desk";
+import { DayDesk, modeFor, type DeskMode } from "./desk";
 import { Button, Card, Fold, Rows, Section, Spinner, type } from "./kit";
 import { cardLabel, deskOf, placesOf, travels, type Desk, type DeskCard, type Place } from "./places";
 import { DayPileDetails, RangeView, type Scale } from "./range";
@@ -22,9 +23,16 @@ import { Ghosts, LiftLayer, StageProvider, useStageState } from "./stage";
 import { shadow, isDark, space, tabular, type Colors } from "./theme";
 import { clockLabel, headline, recapSummary } from "./words";
 
+/** The desk's last measured mode, so the next open starts right. */
+let lastMode: DeskMode | null = null;
+
 export function TodayScreen(props: PluginScreenProps) {
   const colors = props.theme.colors;
-  const [view, setView] = useState<TodayView | null>(null);
+  const host = props.host?.id ?? "";
+  // The latest view this app already holds (the sidebar row keeps it live): shown at once.
+  const [view, setView] = useState<TodayView | null>(latestToday(host));
+  const shown = useRef(view);
+  shown.current = view;
   const stage = useStageState(colors);
   // Before a new view lands, note where every card is, so a card that moved can travel.
   const snapshot = stage.snapshot;
@@ -46,7 +54,20 @@ export function TodayScreen(props: PluginScreenProps) {
     },
     [snapshot],
   );
-  const subscription = useSubscription(todayWatch, {}, onView);
+  useEffect(() => {
+    const off = onToday(host, onView);
+    // One that came in before this listener did.
+    const latest = latestToday(host);
+    if (latest && latest !== shown.current) onView(latest);
+    return off;
+  }, [host, onView]);
+  // A feed of its own only when no other is live here; once it has one, it keeps it.
+  const status = useTodayStatus(host);
+  const [own, setOwn] = useState(() => status !== "live" && status !== "connecting");
+  useEffect(() => {
+    if (!own && status !== "live" && status !== "connecting") setOwn(true);
+  }, [own, status]);
+  const feed = own ? <TodayFeed host={host} /> : null;
   const [reviewing, setReviewing] = useState<{ startAt: string | null } | null>(null);
   // The sidebar's row opens this screen on Day, each press with a fresh `at`, so a press brings Day
   // back even when the switcher moved away from it. `view: "runs"` (once a sidebar row of its own,
@@ -55,28 +76,58 @@ export function TodayScreen(props: PluginScreenProps) {
   const [scale, setScale] = useState<Scale | "runs">(asked);
   useEffect(() => setScale(asked), [asked, props.params?.at]);
   const [anchor, setAnchor] = useState<string | null>(null);
-  const [width, setWidth] = useState(0);
+  // The desk's layout follows its width, measured once it is laid out. It starts from the last one
+  // measured (a phone's is known at once), and changes only when the mode does: a measurement alone
+  // does not draw the whole desk a second time.
+  const compact = props.layout.compact;
+  const [mode, setMode] = useState<DeskMode>(lastMode ?? "wide");
+  const onLayout = useCallback(
+    (e: { nativeEvent: { layout: { width: number } } }) => {
+      const next = modeFor(e.nativeEvent.layout.width, compact);
+      lastMode = next;
+      setMode((was) => (was === next ? was : next));
+    },
+    [compact],
+  );
   const [closeSignal, setCloseSignal] = useState(0);
   const actRemote = useRpc(actRpc);
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
 
-  const act: Act = async (id, action, until) => {
+  // The same function for the life of the screen (it reads the latest RPC and toast), so the cards
+  // it is handed to need not draw again for it.
+  const latest = useRef({ actRemote, toast });
+  latest.current = { actRemote, toast };
+  const act = useCallback<Act>(async (id, action, until) => {
+    const { actRemote: remote, toast: say } = latest.current;
     setBusy(id);
     try {
-      const result = await actRemote({ id, action, ...(until ? { until } : {}) });
-      if (result.ok) toast.show(result.message, { variant: "success" });
-      else toast.error(result.message);
+      const result = await remote({ id, action, ...(until ? { until } : {}) });
+      if (result.ok) say.show(result.message, { variant: "success" });
+      else say.error(result.message);
       return result.ok;
     } catch {
-      toast.error("Couldn't reach hopkins. Try again in a moment.");
+      say.error("Couldn't reach hopkins. Try again in a moment.");
       return false;
     } finally {
       setBusy(null);
     }
-  };
+  }, []);
 
   const desk = useMemo(() => (view ? deskOf(view) : null), [view]);
+  // Handed to the desk, which draws again only when its props change: so they keep their identity.
+  const nav = useRef({ navigation: props.navigation, host });
+  nav.current = { navigation: props.navigation, host };
+  const navigable = Boolean(props.navigation?.openAgent);
+  const openAgentStable = useCallback((agentId: string) => nav.current.navigation?.openAgent({ agentId, serverId: nav.current.host }), []);
+  const lift = useRef(stage.api.lift);
+  lift.current = stage.api.lift;
+  const openDayStable = useCallback((date: string) => lift.current(`day:${date}`), []);
+  const onReview = useCallback((startAt: string | null) => setReviewing({ startAt }), []);
+  const asideRhythms = view?.rhythms;
+  // Every noticed thing, asked for once Today is on screen: the review opens on it at once.
+  const allNoticed = useNoticedList(host, view ? (view.noticedCount ?? view.noticed.length) : 0);
+  const aside = useMemo(() => (mode !== "narrow" && !compact && (asideRhythms ?? []).length > 0 ? <Rhythms rhythms={asideRhythms!} colors={colors} compact /> : undefined), [asideRhythms, colors, mode, compact]);
   // Cards that changed place since the last view travel there (planned before they are painted).
   const before = useRef<Map<string, Place> | null>(null);
   const plan = stage.plan;
@@ -93,7 +144,8 @@ export function TodayScreen(props: PluginScreenProps) {
   if (!view || !desk) {
     return (
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl }}>
-        {subscription.status === "error" ? (
+        {feed}
+        {status === "error" ? (
           <Text style={[type.meta, { color: colors.foregroundMuted, textAlign: "center" }]}>hopkins isn't answering right now. It will catch up on its own; nothing is lost.</Text>
         ) : (
           <Spinner color={colors.foregroundMuted} large />
@@ -102,13 +154,26 @@ export function TodayScreen(props: PluginScreenProps) {
     );
   }
 
+  // The whole list when it is here; what Today carries if asking for it failed; a spinner meanwhile.
+  const reviewItems = allNoticed.items ?? (allNoticed.loading ? null : view.noticed);
   if (reviewing) {
-    return <Review items={view.noticed} colors={colors} compact={props.layout.compact} snoozeOptions={view.snoozeOptions} startAt={reviewing.startAt} onExit={() => setReviewing(null)} />;
+    return (
+      <>
+        {feed}
+        {reviewItems ? (
+          <Review items={reviewItems} colors={colors} compact={props.layout.compact} snoozeOptions={view.snoozeOptions} startAt={reviewing.startAt} onExit={() => setReviewing(null)} />
+        ) : (
+          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl }}>
+            <Spinner color={colors.foregroundMuted} large />
+          </View>
+        )}
+      </>
+    );
   }
 
-  const mode = modeFor(width || 1200, props.layout.compact);
-  const phone = mode === "narrow";
-  const openAgent = props.navigation?.openAgent ? (agentId: string) => props.navigation!.openAgent({ agentId, serverId: props.host.id }) : null;
+  const shownMode: DeskMode = compact ? "narrow" : mode;
+  const phone = shownMode === "narrow";
+  const openAgent = navigable ? openAgentStable : null;
   const openThread = view.health.threadAgentId && openAgent ? () => openAgent(view.health.threadAgentId!) : null;
   const today = view.date ?? "";
   // Nothing at all, ever: only then the first-run invitation. Having closed everything is "All clear".
@@ -118,12 +183,13 @@ export function TodayScreen(props: PluginScreenProps) {
   const tabs = !empty || view.hasRuns === true;
   const done = () => setCloseSignal((n) => n + 1);
   const rhythms = (view.rhythms ?? []).length > 0;
-  const openDay = (date: string) => stage.api.lift(`day:${date}`);
+  const openDay = openDayStable;
   const switcher = <ScaleSwitch colors={colors} scale={scale} onScale={(s) => (setScale(s), setAnchor(today || null))} />;
   const fullSwitcher = <ScaleSwitch colors={colors} scale={scale} full onScale={(s) => (setScale(s), setAnchor(today || null))} />;
 
   return (
-    <View style={{ flex: 1 }} ref={stage.root as never} onLayout={(e: { nativeEvent: { layout: { width: number } } }) => setWidth(e.nativeEvent.layout.width)}>
+    <View style={{ flex: 1 }} ref={stage.root as never} onLayout={onLayout}>
+      {feed}
       <StageProvider api={stage.api}>
         {/* A tap on Send (or Yes) while the keyboard is up is the button's: without "handled" Android
             spends the first tap closing the keyboard. */}
@@ -135,7 +201,7 @@ export function TodayScreen(props: PluginScreenProps) {
             {view.health.problems.map((problem) => (
               <Notice key={problem} colors={colors} text={problem} />
             ))}
-            {subscription.status === "error" ? <Notice colors={colors} text="Showing the last update while hopkins reconnects." quiet /> : null}
+            {status === "error" ? <Notice colors={colors} text="Showing the last update while hopkins reconnects." quiet /> : null}
 
             {scale === "runs" ? (
               <RunsList colors={colors} phone={phone} switcher={phone ? null : switcher} openAgent={openAgent} />
@@ -147,15 +213,15 @@ export function TodayScreen(props: PluginScreenProps) {
                   <DayDesk
                     view={view}
                     desk={desk}
-                    mode={mode}
+                    mode={shownMode}
                     colors={colors}
                     busy={busy}
                     act={act}
                     openAgent={openAgent}
-                    onReview={(startAt) => setReviewing({ startAt })}
+                    onReview={onReview}
                     onOpenDay={openDay}
                     reduced={stage.reduced}
-                    aside={!phone && rhythms ? <Rhythms rhythms={view.rhythms} colors={colors} compact /> : undefined}
+                    aside={aside}
                   />
                   {phone && rhythms ? <Rhythms rhythms={view.rhythms} colors={colors} compact /> : null}
                   <View style={{ gap: space.m }}>
@@ -182,7 +248,7 @@ export function TodayScreen(props: PluginScreenProps) {
                 anchor={anchor ?? today}
                 view={view}
                 colors={colors}
-                mode={mode}
+                mode={shownMode}
                 reduced={stage.reduced}
                 switcher={phone ? null : switcher}
                 onAnchor={setAnchor}

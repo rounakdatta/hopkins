@@ -97,6 +97,15 @@ const KEEP_CLOSED_TASKS = 100;
 /** How long finished tasks stay in the archive: this month and the last, whole. */
 export const ARCHIVE_DAYS = 62;
 const ARCHIVE_MAX = 5000;
+/** A change only of how a run is doing (its last sign of life) waits this long to be written, with whatever comes next. */
+const LAZY_SAVE_MS = 30_000;
+/**
+ * Kept whole in the state file this long after it finished (or was sent): a finished task's brief,
+ * a sent message's text. Then they move to archive/briefs-YYYY-MM.jsonl and archive/messages-YYYY-MM.jsonl.
+ */
+const COMPACT_AFTER_DAYS = 3;
+/** How often the state is looked over for what to move. */
+const COMPACT_EVERY_MS = 3_600_000;
 
 export function defaultDataDir(): string {
   const home = process.env.PASEO_HOME || path.join(os.homedir(), ".paseo");
@@ -119,6 +128,10 @@ export class Store {
   private readonly backup: string;
   private readonly journal: string;
   private readonly listeners = new Set<() => void>();
+  /** Bumped by every save of a real change (not a lazy one): what the views use to know the days changed. */
+  private rev = 0;
+  private lazy: ReturnType<typeof setTimeout> | null = null;
+  private compactedAt = 0;
 
   constructor(
     readonly dir: string,
@@ -158,7 +171,15 @@ export class Store {
         if (aside.length) this.log.warn("some tasks could not be read; they are kept as they are", { count: aside.length });
         if (seriesAside.length) this.log.warn("some recurring tasks could not be read; they are kept as they are", { count: seriesAside.length });
         if (candidate === this.backup) this.log.warn("state restored from backup");
-        this.migrate();
+        // What moved to the archive is written at once, so the next start does not move it again. A
+        // failed write here must not read as a damaged file (that would move it aside): it waits.
+        if (this.migrate()) {
+          try {
+            this.write();
+          } catch (err) {
+            this.log.warn("could not write the compacted state yet; the next save writes it", { error: errorText(err) });
+          }
+        }
         return;
       } catch (err) {
         const aside = `${candidate}.corrupt-${Date.now()}`;
@@ -186,7 +207,8 @@ export class Store {
    * Fills in what a release before 0.5 did not keep: each task's run history, from the run it
    * knew. Idempotent, additive only.
    */
-  private migrate(): void {
+  private migrate(): boolean {
+    const compacted = this.compact(Date.now());
     for (const t of this.state.tasks) {
       if (!t.runs && t.agentId) {
         t.runs = [{ agentId: t.agentId, startedAt: t.startedAt ?? t.dueAt, how: (t.tries?.length ?? 0) > 0 ? "retry" : "first" }];
@@ -194,9 +216,49 @@ export class Store {
         if (t.state === "running" && t.kind !== "check" && t.stretchAt === undefined) t.stretchAt = t.startedAt ?? t.dueAt;
       }
     }
+    return compacted;
   }
 
+  /**
+   * Writes the whole state now: temp file, fsync, rename. The previous file stays as the backup by a
+   * hard link (no copy: half the bytes written); where links are not possible, it is copied.
+   */
   save(): void {
+    this.rev += 1;
+    this.write();
+    this.notify();
+  }
+
+  /**
+   * A change only to how a run is doing: the views see it now, the disk with the next save, at most
+   * LAZY_SAVE_MS later. Losing it in a crash loses nothing that matters: a run's signs are read again.
+   */
+  saveSoon(): void {
+    if (!this.lazy) {
+      this.lazy = setTimeout(() => {
+        this.lazy = null;
+        this.write();
+      }, LAZY_SAVE_MS);
+      (this.lazy as { unref?: () => void }).unref?.();
+    }
+    this.notify();
+  }
+
+  /** Writes what a lazy save still holds (on stop). */
+  flush(): void {
+    if (this.lazy) this.write();
+  }
+
+  /** Changes since load: views carry it, so a change that shows nowhere on Today still refreshes Day, Week and Month. */
+  revision(): number {
+    return this.rev;
+  }
+
+  private write(): void {
+    if (this.lazy) {
+      clearTimeout(this.lazy);
+      this.lazy = null;
+    }
     const tasks = this.dormant.size ? [...this.state.tasks, ...this.dormant.values()] : this.state.tasks;
     const json = `${JSON.stringify({ ...this.state, tasks, ...(this.aside.length ? { tasksAside: this.aside } : {}), ...(this.seriesAside.length ? { seriesAside: this.seriesAside } : {}) })}\n`;
     const tmp = `${this.file}.tmp-${process.pid}`;
@@ -207,10 +269,7 @@ export class Store {
     } finally {
       fs.closeSync(fd);
     }
-    if (fs.existsSync(this.file)) {
-      fs.copyFileSync(this.file, this.backup);
-      fs.chmodSync(this.backup, 0o600);
-    }
+    if (fs.existsSync(this.file)) keepAsBackup(this.file, this.backup);
     fs.renameSync(tmp, this.file);
     try {
       const dfd = fs.openSync(this.dir, "r");
@@ -219,6 +278,9 @@ export class Store {
     } catch {
       // Directory fsync is not supported everywhere; the rename is still atomic.
     }
+  }
+
+  private notify(): void {
     for (const listener of this.listeners) {
       try {
         listener();
@@ -284,6 +346,7 @@ export class Store {
     const i = this.state.deliveries.findIndex((d) => d.id === delivery.id);
     if (i === -1) this.state.deliveries.push(delivery);
     else this.state.deliveries[i] = delivery;
+    if (i === -1) this.compactSometimes();
     if (this.state.deliveries.length > KEEP_DELIVERIES) {
       const open = (d: Delivery) => d.state === "pending" || d.state === "sending";
       const closed = this.state.deliveries.filter((d) => !open(d));
@@ -354,6 +417,7 @@ export class Store {
     const i = this.state.tasks.findIndex((t) => t.id === task.id);
     if (i === -1) this.state.tasks.push(task);
     else this.state.tasks[i] = task;
+    this.compactSometimes();
     // Keep every open task and the last 100 closed ones whole; older ones go to the archive, which
     // keeps what the Week and Month views show of them.
     const closed = this.state.tasks.filter((t) => t.state === "done" || t.state === "failed" || t.state === "cancelled");
@@ -384,6 +448,55 @@ export class Store {
       }
       const cutoff = task.updatedAt - ARCHIVE_DAYS * 86_400_000;
       this.state.archive = archived.filter((a) => a.finishedAt >= cutoff).slice(-ARCHIVE_MAX);
+    }
+  }
+
+  /**
+   * What the state file no longer needs whole moves to the archive (append-only, private), nothing
+   * deleted: the brief of a task done or cancelled more than COMPACT_AFTER_DAYS ago (such a task never
+   * runs again: only scheduled, missed and failed ones can; an older hopkins never reads a finished
+   * task's brief either, so it reads these tasks as before), and the text of messages sent that long
+   * ago. What cannot be archived stays where it is. Returns whether anything moved.
+   */
+  private compact(now: number): boolean {
+    this.compactedAt = now;
+    const cutoff = now - COMPACT_AFTER_DAYS * 86_400_000;
+    const old = this.state.tasks.filter((t) => finished(t) && t.instructions && (t.finishedAt ?? t.updatedAt) < cutoff);
+    const moved = old.length > 0 && this.archiveBriefs(old, now);
+    if (moved) for (const t of old) t.instructions = "";
+    return this.compactMessages(cutoff, now) || moved;
+  }
+
+  /** Looks the state over at most once an hour (a scan of a few hundred records). */
+  private compactSometimes(): void {
+    const now = Date.now();
+    if (now - this.compactedAt >= COMPACT_EVERY_MS) this.compact(now);
+  }
+
+  private archiveBriefs(tasks: readonly Task[], at: number): boolean {
+    const lines = tasks.map((t) => `${JSON.stringify({ at, id: t.id, text: t.text, instructions: t.instructions })}\n`).join("");
+    return this.appendArchive(`briefs-${new Date(at).toISOString().slice(0, 7)}.jsonl`, lines);
+  }
+
+  /** The text of messages sent before `cutoff` moves to archive/messages-YYYY-MM.jsonl; the record stays. */
+  private compactMessages(cutoff: number, now: number): boolean {
+    const old = this.state.deliveries.filter((d) => d.state === "sent" && d.message !== undefined && (d.sentAt ?? d.createdAt) < cutoff);
+    if (old.length === 0) return false;
+    const lines = old.map((d) => `${JSON.stringify({ at: now, id: d.id, kind: d.kind, sentAt: d.sentAt ?? null, message: d.message })}\n`).join("");
+    if (!this.appendArchive(`messages-${new Date(now).toISOString().slice(0, 7)}.jsonl`, lines)) return false;
+    for (const d of old) delete d.message;
+    return true;
+  }
+
+  private appendArchive(name: string, lines: string): boolean {
+    try {
+      const dir = path.join(this.dir, "archive");
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.appendFileSync(path.join(dir, name), lines, { mode: 0o600 });
+      return true;
+    } catch (err) {
+      this.log.warn("could not write to the archive; the text stays in the state file", { file: name, error: errorText(err) });
+      return false;
     }
   }
 
@@ -503,5 +616,21 @@ export class Store {
 
   setBackfill(state: BackfillState): void {
     this.state.backfill = state;
+  }
+}
+
+const finished = (t: Task) => t.state === "done" || t.state === "cancelled";
+
+/**
+ * Keeps `file` as `backup` before `file` is replaced: by a hard link (the same bytes, nothing
+ * copied), else by a copy. At every step one of the two holds a whole state.
+ */
+function keepAsBackup(file: string, backup: string): void {
+  try {
+    fs.rmSync(backup, { force: true });
+    fs.linkSync(file, backup);
+  } catch {
+    fs.copyFileSync(file, backup);
+    fs.chmodSync(backup, 0o600);
   }
 }

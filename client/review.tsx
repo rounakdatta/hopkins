@@ -319,7 +319,7 @@ export function Review(props: {
 
       {Platform.OS === "web" && !compact && item ? (
         <Text style={[type.small, { color: colors.foregroundMuted, textAlign: "center" }]}>
-          Enter keep · T time · D done · X not needed · → skip · U undo · Esc back
+          Enter remind me · T pick a time · D already done · X not needed · → skip · U undo · Esc back
         </Text>
       ) : null}
       </View>

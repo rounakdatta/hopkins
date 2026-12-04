@@ -3,6 +3,24 @@
 // beside conversations, so it should read like a well-kept list, not a dashboard.
 
 import { Children, isValidElement, useState, type ReactNode } from "react";
+
+/**
+ * For memo(): the same props when every value is the same, or the same data (a card's item from a
+ * newer view that did not change). Functions and elements count as the same only when they are.
+ * A new view then draws only the cards whose data changed.
+ */
+export function sameProps<P extends object>(a: Readonly<P>, b: Readonly<P>): boolean {
+  const keys = Object.keys(a) as (keyof P)[];
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const k of keys) {
+    const x = a[k] as unknown;
+    const y = b[k] as unknown;
+    if (Object.is(x, y)) continue;
+    if (typeof x !== "object" || typeof y !== "object" || x === null || y === null || isValidElement(x) || isValidElement(y)) return false;
+    if (JSON.stringify(x) !== JSON.stringify(y)) return false;
+  }
+  return true;
+}
 import { ActivityIndicator, Platform, Pressable, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { space, tabular, type Colors } from "./theme";

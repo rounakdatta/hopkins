@@ -112,7 +112,7 @@ describe("the Today headline", () => {
   });
 
   it("says one thing as one thing", () => {
-    expect(headline({ ...empty, waiting: [fired("call the bank")] }).title).toBe("A reminder is waiting on you.");
+    expect(headline({ ...empty, waiting: [fired("call the bank")] }).title).toBe("A reminder needs you.");
     expect(headline({ ...empty, tasks: [task("web check-in", "missed", "Today", "3pm", now)] }).title).toBe("A task needs you.");
   });
 

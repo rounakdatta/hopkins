@@ -215,6 +215,18 @@ export function formatWhen(instant: number, tz: string, now: number, style: Cloc
   return `${DAY_NAMES[p.weekday]} ${p.day} ${MONTH_NAMES[p.month - 1]}${year}, ${clock}`;
 }
 
+/**
+ * When, as it reads inside a sentence on screen: "at 9am" today, "tomorrow at 9am", "yesterday at
+ * 9am", "on Sat 14 Nov at 9am". (formatWhen's "today 9am" is for a tool's answer, not a sentence.)
+ */
+export function whenPhrase(instant: number, tz: string, now: number, style: ClockStyle = "12h"): string {
+  const when = formatWhen(instant, tz, now, style);
+  if (when.startsWith("today ")) return `at ${when.slice(6)}`;
+  if (when.startsWith("tomorrow ")) return `tomorrow at ${when.slice(9)}`;
+  if (when.startsWith("yesterday ")) return `yesterday at ${when.slice(10)}`;
+  return `on ${when.replace(/, (?=[^,]*$)/, " at ")}`;
+}
+
 /** "Sun 23 Nov" (no time). */
 export function formatDay(d: LocalDate): string {
   return `${DAY_NAMES[weekdayOf(d)]} ${d.day} ${MONTH_NAMES[d.month - 1]}`;

@@ -2,7 +2,7 @@
 // is running) and the basket (what got done today). Three columns on a wide screen, two on a
 // narrow one, and on a phone the same places in order of urgency, each in a phone's shape.
 
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
@@ -39,7 +39,10 @@ export interface DeskProps {
   aside?: ReactNode;
 }
 
-export function DayDesk(props: DeskProps) {
+/** The desk draws again only when what it shows changed: not for a lift, a toast or a card travelling. */
+export const DayDesk = memo(DayDeskView);
+
+function DayDeskView(props: DeskProps) {
   const { mode } = props;
   const table = (
     <View style={{ gap: mode === "narrow" ? space.xl : 28 }}>
@@ -205,7 +208,7 @@ function NoticedDeck(props: DeskProps) {
   const dark = isDark(colors);
   if (view.noticed.length === 0) return null;
   const top = view.noticed[0]!;
-  const n = view.noticed.length;
+  const n = view.noticedCount ?? view.noticed.length;
   const edges = Math.min(2, n - 1);
   return (
     <Section colors={colors} title="Noticed" count={n} trailing={<Button colors={colors} tone="link" compact label="Review" a11y={`Review all ${n} noticed`} onPress={() => props.onReview(null)} />}>

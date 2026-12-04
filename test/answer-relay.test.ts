@@ -44,7 +44,7 @@ describe("an answer from the hopkins conversation", () => {
     const call = tools(sim);
     const r = await call({ action: "answer", id, text: "go" });
     expect(r.isError).toBeFalsy();
-    expect(r.text).toBe('Passed on to "merge the PR": it is working on it.');
+    expect(r.text).toBe('Passed on to “merge the PR”: it is working on it.');
     expect(sim.agentsOf(id)[0]!.told.at(-1)).toBe("go");
     await sim.run(MIN);
     expect(sim.task(id)).toMatchObject({ state: "done", report: "Got your answer: go", answer: { via: "thread", state: "picked-up" } });

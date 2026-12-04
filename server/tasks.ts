@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Hold, Live, Reminder, RunRecord, Scope, Source, Supervise, Task, TaskState, Weight } from "../shared/model";
-import { formatWhen } from "../shared/time";
+import { formatWhen, whenPhrase } from "../shared/time";
 import { parseWhen, suggestTimes } from "../shared/when";
 import { expandHome, type Config } from "./config";
 import type { FinishResult } from "./delivery";
@@ -212,11 +212,7 @@ export function atTime(instant: number, cfg: Config, now: number): string {
 
 /** After a verb: "at 12:40am", "tomorrow at 9am", "on Mon 30 Nov, 1:30am". */
 export function atPhrase(instant: number, cfg: Config, now: number): string {
-  const when = formatWhen(instant, cfg.tz, now, cfg.clock);
-  if (when.startsWith("today ")) return `at ${when.slice(6)}`;
-  if (when.startsWith("tomorrow ")) return `tomorrow at ${when.slice(9)}`;
-  if (when.startsWith("yesterday ")) return `yesterday at ${when.slice(10)}`;
-  return `on ${when}`;
+  return whenPhrase(instant, cfg.tz, now, cfg.clock);
 }
 
 /** "3h 12m", "45 min", "2 days 4h". */
@@ -664,7 +660,7 @@ export class TaskRunner {
       }
       if (turn?.ended === "mid-turn" || turn?.ended === "unknown" || view === null) {
         const at = turn?.at ?? view?.updatedAt ?? current.updatedAt;
-        this.put({ ...current, timedOut: false, error: `it was cut off mid-step at ${formatWhen(at, cfg.tz, now, cfg.clock)} without a report (the host or Paseo restarted, or its process died); tap Resume to carry it on`, updatedAt: now });
+        this.put({ ...current, timedOut: false, error: `it was cut off mid-step ${atPhrase(at, cfg, now)} without a report (the host or Paseo restarted, or its process died); tap Resume to carry it on`, updatedAt: now });
         this.store.event("task-relabelled", { id });
       }
     } catch (err) {
@@ -1464,7 +1460,7 @@ export class TaskRunner {
     }
     const at = resetAt !== null ? Math.max(resetAt + RESET_MARGIN_MS, now + 60_000) : now + [30, 60, 120, 240][Math.min(waits - 1, 3)]! * 60_000;
     if (task.by !== undefined && at > task.by - 60_000) {
-      this.settle(id, { state: "failed", error: `a usage limit stopped it, and it lifts only at ${formatWhen(at, cfg.tz, now, cfg.clock)}, after its deadline` }, now);
+      this.settle(id, { state: "failed", error: `a usage limit stopped it, and it lifts only ${atPhrase(at, cfg, now)}, after its deadline` }, now);
       return;
     }
     this.put({
@@ -1479,7 +1475,7 @@ export class TaskRunner {
     this.store.event("task-limit", { id, waits, until: at });
     this.log.info("a run waits for a usage limit to reset", { task: id, until: new Date(at).toISOString() });
     // A wait of hours (a weekly limit) is news; a short one is only shown on its card.
-    if (at - now > LONG_WAIT_MS) this.notice(id, `${quote(task.text)}: stopped by a usage limit; hopkins carries it on at ${formatWhen(at, cfg.tz, now, cfg.clock)}, when it resets.`, now);
+    if (at - now > LONG_WAIT_MS) this.notice(id, `${quote(task.text)}: stopped by a usage limit; hopkins carries it on ${atPhrase(at, cfg, now)}, when it resets.`, now);
   }
 
   /** A sign-in only the user can fix: they hear at once, with the step; the run carries on by itself once it works. */
@@ -1604,16 +1600,20 @@ export class TaskRunner {
         background: view.background,
         ...(state === "stalled" ? {} : { stalledToldAt: undefined }),
       };
-      const changed = !before || before.state !== live.state || before.lastActivityAt !== live.lastActivityAt || before.phase !== live.phase || before.commit?.sha !== live.commit?.sha || before.background !== live.background || proven;
+      // What changes how the run stands is saved at once; a newer sign of life alone (a run at work
+      // shows one every minute) is shown at once and written with the next save (Store.saveSoon).
+      const turned = !before || before.state !== live.state || before.phase !== live.phase || before.commit?.sha !== live.commit?.sha || before.background !== live.background || proven;
+      const changed = turned || before.lastActivityAt !== live.lastActivityAt;
       // A stall is news once: what it last did, and when.
       if (state === "stalled" && !before?.stalledToldAt) {
         live.stalledToldAt = now;
         this.store.event("task-stalled", { id });
-        this.notice(id, `${quote(after.text)}: no sign of progress for ${spanText(idle)} (it last ${activity} at ${formatWhen(last, cfg.tz, now, cfg.clock)}). It may be stuck: open it, nudge it or stop it from Today.`, now);
+        this.notice(id, `${quote(after.text)}: no sign of progress for ${spanText(idle)} (it last ${activity} ${atPhrase(last, cfg, now)}). It may be stuck: open it, nudge it or stop it from Today.`, now);
       }
       if (changed || live.stalledToldAt !== before?.stalledToldAt || now - (before?.checkedAt ?? 0) > 5 * 60_000) {
         // A good stretch after a pick-up: the counts of deaths, limit waits and sign-in retries in a row start again.
-        this.put({ ...after, live, ...(proven ? { resumes: undefined, limitWaits: undefined, signInAutos: undefined } : {}), updatedAt: changed ? now : after.updatedAt });
+        const told = live.stalledToldAt !== before?.stalledToldAt;
+        this.put({ ...after, live, ...(proven ? { resumes: undefined, limitWaits: undefined, signInAutos: undefined } : {}), updatedAt: changed ? now : after.updatedAt }, false, !turned && !told);
       }
       // Past the cap its task declared.
       const cap = this.pastCap(this.store.getTask(id) ?? after, now);
@@ -1813,13 +1813,13 @@ export class TaskRunner {
       const error = errorText(err).slice(0, 200);
       // Only an answer still on its way failed: one the run already took up (its turn started) arrived.
       if (current?.answer?.messageId === messageId && current.answer.state === "sending") this.put({ ...current, answer: { ...current.answer, state: "failed", error }, updatedAt: this.clock.now() });
-      if (current?.answer?.messageId === messageId && current.answer.state === "picked-up") return { ok: true, message: `Passed on to "${task.text}": it is working on it.` };
+      if (current?.answer?.messageId === messageId && current.answer.state === "picked-up") return { ok: true, message: `Passed on to “${task.text}”: it is working on it.` };
       return { ok: false, message: `Couldn't pass it on: ${error}. Open the run to answer there.` };
     }
     const current = this.store.getTask(id);
     if (current?.answer?.messageId === messageId && (current.answer.state === "sending" || current.answer.state === "failed")) this.put({ ...current, answer: { ...current.answer, state: "sent", sentAt: this.clock.now(), error: undefined }, updatedAt: this.clock.now() });
     const picked = this.store.getTask(id)?.answer?.state === "picked-up";
-    return { ok: true, message: picked ? `Passed on to "${task.text}": it is working on it.` : `Passed on to "${task.text}".` };
+    return { ok: true, message: picked ? `Passed on to “${task.text}”: it is working on it.` : `Passed on to “${task.text}”.` };
   }
 
   /** Ends the run (its turn and background jobs) and cancels the task. */
@@ -1925,7 +1925,7 @@ export class TaskRunner {
       return { ok: false, message: `Couldn't reach the run: ${errorText(err).slice(0, 160)}` };
     }
     this.store.event("task-poked", { id });
-    return { ok: true, message: `Asked "${task.text}" where it is.` };
+    return { ok: true, message: `Asked “${task.text}” where it is.` };
   }
 
   /** "Run it now", unless one of its runs is still at work: never a second copy. */
@@ -2083,7 +2083,7 @@ export class TaskRunner {
    * for room, it died, or it finished): its time is added to the go's time at work. `fresh`: a new
    * go (a retry) starts its time at work again, so nothing is added.
    */
-  private put(task: Task, fresh = false): void {
+  private put(task: Task, fresh = false, lazy = false): void {
     const before = this.store.getTask(task.id);
     // A run's marks only ever get set (hopkins's last message, the user's, its tab closed or kept): a
     // copy read before one was set must not undo it.
@@ -2095,7 +2095,9 @@ export class TaskRunner {
     const ends = before?.stretchAt !== undefined && task.state !== "running";
     const next = !ends ? task : fresh ? { ...task, stretchAt: undefined } : { ...task, stretchAt: undefined, workedMs: (before!.workedMs ?? 0) + Math.max(0, this.clock.now() - before!.stretchAt!) };
     this.store.putTask(next);
-    this.store.save();
+    // A run still at work that only showed a newer sign of life: lazily (see look()).
+    if (lazy && next.state === "running" && before?.state === "running") this.store.saveSoon();
+    else this.store.save();
   }
 }
 

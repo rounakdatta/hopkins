@@ -52,7 +52,7 @@ describe("creating reminders", () => {
   it("says out loud when it assumed a time", () => {
     const { reminders, clock } = setup();
     const r = reminders.create({ text: "book a table", when: "friday" }, agentSource(clock.now()), "personal");
-    expect(r.ok && r.confirmation).toBe("Reminder set: book a table — Fri 20 Nov, 9am (no time was given, so I used 9am; say if you want another time).");
+    expect(r.ok && r.confirmation).toBe("Reminder set: book a table — Fri 20 Nov, 9am (no time was given, so it is set for 9am; say if you want another time).");
   });
 
   it("is idempotent for retried calls", () => {

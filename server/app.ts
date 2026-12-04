@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import type { TodayView } from "../shared/model";
-import { actRpc, answerRpc, backfillRpc, checkinWatch, dayRpc, daysRpc, recapsRpc, runFocusRpc, runsWatch, suggestionRpc, taskAnswerRpc, taskRpc, todayRpc, todayWatch } from "../shared/rpc";
+import { actRpc, answerRpc, backfillRpc, checkinWatch, dayRpc, daysRpc, noticedRpc, recapsRpc, runFocusRpc, runsWatch, suggestionRpc, taskAnswerRpc, taskRpc, todayRpc, todayWatch } from "../shared/rpc";
 import type { RunsView } from "../shared/runs";
 import { card as checkinCard, CheckIns } from "./checkins";
 import { localDateOf, zonedToInstant } from "../shared/time";
@@ -33,7 +33,7 @@ import { Conditions } from "./conditions";
 import { defaultDataDir, Store } from "./store";
 import { PaseoThreadPort, paseoTimelineReader, THREAD_LABEL } from "./thread-port";
 import { buildDay, buildDays, parseDate } from "./desk";
-import { buildToday } from "./today";
+import { buildToday, noticedItems } from "./today";
 import { inQuietHours } from "./delivery";
 import { liveOf } from "./supervision-view";
 import { quote } from "./prompts";
@@ -204,14 +204,14 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     onFinished: ({ conversations, found }) => {
       queue.enqueueNote(
         found > 0
-          ? `I looked through ${conversations} past conversations and your notes. ${found} things look still open; they're under Noticed on the Today screen, where you can keep, close or drop each.`
-          : `I looked through ${conversations} past conversations and your notes, and found nothing that still looks open.`,
+          ? `hopkins looked through ${conversations} past conversations and your notes. ${found} things look still open; they're under Noticed on the Today screen, where you can keep, close or drop each.`
+          : `hopkins looked through ${conversations} past conversations and your notes, and found nothing that still looks open.`,
         clock.now(),
       );
       changed();
     },
     onFailed: (reason) => {
-      queue.enqueueNote(`I couldn't finish looking through your past conversations: ${reason}. Ask any agent to look through your history again when you like.`, clock.now());
+      queue.enqueueNote(`hopkins couldn't finish looking through your past conversations: ${reason}. Ask any agent to look through your history again when you like.`, clock.now());
       changed();
     },
   });
@@ -247,8 +247,8 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     ...queue.problems(clock.now()),
     ...(config.paused ? ["Paused: reminders are held until you resume them in settings."] : []),
   ];
-  const today = (): TodayView =>
-    buildToday(
+  const today = (): TodayView => ({
+    ...buildToday(
       store,
       reminders,
       config,
@@ -256,7 +256,18 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       { running: scheduler.running, lastTickAt: scheduler.lastTickAt, connected: link.connected, problems: problems() },
       { suggestions, available: llm.available && config.noticing, backfill: backfill.status() },
       tasks,
-    );
+    ),
+    rev: store.revision(),
+  });
+  // A view goes out only when what it shows changed: not for its build time, nor for the scheduler's
+  // last tick (the app shows neither). An open app then hears from hopkins when there is news, not
+  // every 30 seconds; the 30-second look still catches labels that move with the clock ("in 5 min").
+  const sameAs = (key: string | null, view: { generatedAt: number }, extra?: object) => key === JSON.stringify({ ...view, generatedAt: 0, ...extra });
+  const keyOf = (view: { generatedAt: number }, extra?: object) => JSON.stringify({ ...view, generatedAt: 0, ...extra });
+  // Changes that come together (a save, then the tick it sets off) go out as one: within this long.
+  const NOTIFY_MS = 25;
+  let todayKey: string | null = null;
+  let runsKey: string | null = null;
   let notifyTimer: ReturnType<typeof setTimeout> | null = null;
   const notifyWatchers = () => {
     if (notifyTimer || watchers.size + runWatchers.size + cardWatchers.size === 0) return;
@@ -264,14 +275,21 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       notifyTimer = null;
       if (watchers.size > 0) {
         const view = today();
-        for (const push of watchers) push(view);
-      }
+        const quiet = { health: { ...view.health, lastTickAt: null } };
+        if (!sameAs(todayKey, view, quiet)) {
+          todayKey = keyOf(view, quiet);
+          for (const push of watchers) push(view);
+        }
+      } else todayKey = null;
       if (runWatchers.size > 0) {
         const view = buildRuns(store, config, clock.now());
-        for (const push of runWatchers) push(view);
-      }
+        if (!sameAs(runsKey, view)) {
+          runsKey = keyOf(view);
+          for (const push of runWatchers) push(view);
+        }
+      } else runsKey = null;
       for (const push of cardWatchers) push();
-    }, 100);
+    }, NOTIFY_MS);
   };
   const changed = () => {
     void scheduler.tick().then(notifyWatchers);
@@ -514,6 +532,11 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     return { ok: true, message: result.confirmation };
   });
 
+  server.handle(noticedRpc, async (_input, context) => {
+    link.adopt(context.paseo);
+    return { items: noticedItems({ suggestions, available: llm.available && config.noticing, backfill: backfill.status() }) };
+  });
+
   server.handle(suggestionRpc, async (input, context) => {
     link.adopt(context.paseo);
     const result = suggestions.act(input.id, input.action, input.when);
@@ -536,8 +559,13 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
 
   server.handle(checkinWatch, async (input, context) => {
     link.adopt(context.paseo);
+    let last: string | null = null;
     const push = () => {
-      void context.push(checkinCard(store.get(input.id), input.occurrence, clock.now())).catch(() => cardWatchers.delete(push));
+      const card = checkinCard(store.get(input.id), input.occurrence, clock.now());
+      const key = JSON.stringify(card);
+      if (key === last) return;
+      last = key;
+      void context.push(card).catch(() => cardWatchers.delete(push));
     };
     cardWatchers.add(push);
     push();
