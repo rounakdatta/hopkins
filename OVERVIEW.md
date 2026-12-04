@@ -44,7 +44,7 @@ Tap a card to pick it up and see everything about it; a run's card can pause, nu
 
 ## Data and permissions
 
-- **Storage.** Reminders, answers, tasks and suggestions are stored as JSON in the plugin's data folder on the daemon host.
+- **Storage.** Reminders, answers, tasks and suggestions are stored as JSON in the plugin's data folder on the daemon host. Finished work moves to append-only files in its `archive/` folder (a task's brief three days after it finished, a message's text three days after it went out); nothing is deleted.
 - **The hopkins conversation.** It is an agent run by your chosen provider, so that provider receives everything hopkins sends to it as messages: due reminders, check-in questions, task outcomes and recaps. It may use hopkins's own tools without asking; anything else needs your approval.
 - **Tools for your other agents.**
   - hopkins runs an MCP server on localhost, protected by a token in a file only you can read.
