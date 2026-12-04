@@ -18,7 +18,7 @@
 //   counts as quiet.
 
 import type { Series, SeriesSkip, Source, Task } from "../shared/model";
-import { describeTaskRepeat, nextTaskOccurrence, normalizeTimes, parseTaskRepeat, upcomingTimes, validateTaskRepeat, type RepeatWords, type TaskRepeat } from "../shared/series";
+import { describeTaskRepeat, joinList, nextTaskOccurrence, normalizeTimes, parseTaskRepeat, upcomingTimes, validateTaskRepeat, type RepeatWords, type TaskRepeat } from "../shared/series";
 import { dayLabel, formatLocalIso, formatWhen, parseLocalIso, timeLabel, toLocal, zonedToInstant } from "../shared/time";
 import { parseWhen, suggestTimes } from "../shared/when";
 import type { Config } from "./config";
@@ -264,6 +264,11 @@ export class SeriesBook {
   /** Makes the run of each series whose time has come, skips what it must, and ends what is over. */
   tick(now: number): void {
     let changed = false;
+    // What this tick skipped, and the retries it dropped, by series: told once, after the schedule
+    // has moved (so "next run" is the real next one, and one note covers every skip of the tick).
+    const skipped = new Map<string, SeriesSkip[]>();
+    const dropped = new Map<string, Task[]>();
+    const add = <T>(map: Map<string, T[]>, id: string, x: T) => map.set(id, [...(map.get(id) ?? []), x]);
     // Runs made but never started, now past the grace (hopkins went down between making and starting
     // one): skipped, never run hours late. A retry that could not run in time gives up the same way.
     for (const t of this.store.tasks()) {
@@ -274,13 +279,13 @@ export class SeriesBook {
       if (t.retry) {
         this.store.putTask({ ...t, state: "failed", retry: undefined, finishedAt: now, updatedAt: now, error: t.error ?? "its retry did not run: hopkins was offline at the time" });
         this.store.event("series-retry-dropped", { id: t.id, series: t.series.id });
-        const next = s?.state === "active" && s.nextAt ? `; the next run is ${this.when(s.nextAt, now)}` : "";
-        this.tell(`${quote(t.text)}: the retry of ${runName(t.series.at, this.config(), now)} did not run (hopkins was offline then)${next}.`, now);
+        add(dropped, t.series.id, t);
       } else if (t.attempts === 0) {
         this.store.removeTask(t.id);
         if (s) {
           const skip = { at: t.series.at, why: "hopkins was offline then" };
-          this.store.putSeries(this.toldSkip({ ...s, skips: withSkip(s.skips, skip), updatedAt: now }, skip, now));
+          this.store.putSeries({ ...s, skips: withSkip(s.skips, skip), updatedAt: now });
+          add(skipped, s.id, skip);
         }
         this.store.event("series-skipped", { id: t.series.id, why: "offline" });
       } else continue;
@@ -292,9 +297,22 @@ export class SeriesBook {
         if (this.caughtUpByOlder(s, now)) changed = true;
         const current = this.store.getSeries(s.id)!;
         if (current.nextAt === null || current.nextAt > now) continue;
-        if (this.advance(current, now)) changed = true;
+        const added: SeriesSkip[] = [];
+        if (this.advance(current, now, added)) changed = true;
+        for (const k of added) add(skipped, s.id, k);
       } catch (err) {
         this.log.warn("a recurring task could not be advanced", { series: s.id, error: errorText(err) });
+      }
+    }
+    for (const id of new Set([...skipped.keys(), ...dropped.keys()])) {
+      const s = this.store.getSeries(id);
+      if (!s) continue;
+      const next = s.state === "active" && s.nextAt !== null ? this.when(s.nextAt, now) : null;
+      for (const t of dropped.get(id) ?? []) this.tell(`${quote(t.text)}: the retry of ${runName(t.series!.at, this.config(), now)} did not run (hopkins was offline then)${next ? `; the next run is ${next}` : ""}.`, now);
+      const told = this.skipNote(s, skipped.get(id) ?? [], now);
+      if (told !== s) {
+        this.store.putSeries(told);
+        changed = true;
       }
     }
     for (const s of this.store.series()) {
@@ -358,10 +376,13 @@ export class SeriesBook {
   private caughtUpByOlder(s: Series, now: number): boolean {
     let latest = s.doneUpTo;
     for (const t of this.store.tasks()) {
-      // Only a run that really went (an agent was started for it): one called off (by takeBack, or
-      // by them) did not run, so its time is the series' to run.
-      if (t.series || t.state === "scheduled" || !((t.attempts ?? 0) > 0 || t.agentId)) continue;
-      if (this.fallbackOf(t, s) && t.dueAt > latest && t.dueAt <= now) latest = t.dueAt;
+      // Only a run that really went, by when it started: one called off (by takeBack, or by them) is
+      // not counted, nor the time of a retry it was waiting for, so a time it did not run stays the
+      // series' to run (running one twice is better than missing one).
+      if (t.series || t.state === "scheduled" || t.state === "cancelled" || t.state === "missed") continue;
+      const ran = t.runs?.[0]?.startedAt ?? t.startedAt;
+      if (ran === undefined || !this.fallbackOf(t, s)) continue;
+      if (ran > latest && ran <= now) latest = ran;
     }
     if (latest === s.doneUpTo) return false;
     const anchor = parseLocalIso(s.anchor);
@@ -395,7 +416,7 @@ export class SeriesBook {
   }
 
   /** One series whose time has come: run the latest time (or skip it), skip the ones before it, move on. */
-  private advance(s: Series, now: number): boolean {
+  private advance(s: Series, now: number, added: SeriesSkip[] = []): boolean {
     const anchor = parseLocalIso(s.anchor);
     if (!anchor) return false;
     const repeat = s.repeat as TaskRepeat;
@@ -416,16 +437,19 @@ export class SeriesBook {
     const caughtUp = due.length < MAX_TIMES_PER_TICK || t === null || t > now;
     if (late > this.graceMs(s) || !caughtUp) {
       skips = withSkip(skips, { at: due[0]!, why: "hopkins was offline then", ...(due.length > 1 ? { count: due.length } : {}) });
+        added.push(skips.at(-1)!);
       this.store.event("series-skipped", { id: s.id, why: "offline", count: due.length });
     } else {
       if (offline.length) {
         skips = withSkip(skips, { at: offline[0]!, why: "hopkins was offline then", ...(offline.length > 1 ? { count: offline.length } : {}) });
+        added.push(skips.at(-1)!);
         this.store.event("series-skipped", { id: s.id, why: "offline", count: offline.length });
       }
       const earlier = this.runsOf(s.id);
       const going = earlier.find((r) => flightOf(r) === "going");
       if (going) {
         skips = withSkip(skips, { at: latest, why: goingWhy(going) });
+        added.push(skips.at(-1)!);
         this.store.event("series-skipped", { id: s.id, why: "single-flight", task: going.id });
       } else {
         // An earlier run's retry gives way: this run does the same job, now.
@@ -439,7 +463,7 @@ export class SeriesBook {
     }
     const next = repeat.count !== undefined && runs >= repeat.count ? null : caughtUp ? nextTaskOccurrence(anchor, repeat, latest, s.tz) : t;
     const ended = next === null;
-    let updated: Series = {
+    const updated: Series = {
       ...s,
       doneUpTo: latest,
       nextAt: next,
@@ -449,7 +473,6 @@ export class SeriesBook {
       ...(made ? { lastRunAt: now } : {}),
       ...(ended ? { state: "ended" as const, endedAt: now, endedWhy: repeat.count !== undefined && runs >= repeat.count ? `it ran ${runs === 1 ? "once" : `${runs} times`}` : "its last date has passed" } : {}),
     };
-    if (skips !== s.skips) updated = this.toldSkip(updated, skips.at(-1)!, now);
     if (made) this.store.putTask(made);
     this.store.putSeries(updated);
     this.backstop(updated, now);
@@ -573,12 +596,17 @@ export class SeriesBook {
    * A time it did not run is news once in a row: the first skip after each run it made is told (with
    * why, and the next run); the ones after it only show on its row, until it makes a run again.
    */
-  private toldSkip(s: Series, k: SeriesSkip, now: number): Series {
+  private skipNote(s: Series, ks: readonly SeriesSkip[], now: number): Series {
+    if (ks.length === 0) return s;
     // Told since the last run it made: the same streak. (A run made in the same tick as the told skip
     // came after it: the next skip starts a new streak.)
     if (s.skipToldAt !== undefined && s.skipToldAt > (s.lastRunAt ?? 0)) return s;
+    const cfg = this.config();
+    const name = (k: SeriesSkip) => `${runName(k.at, cfg, now)}${k.count && k.count > 1 ? ` and ${k.count - 1} more` : ""}`;
+    const whys = [...new Set(ks.map((k) => k.why))];
+    const what = whys.length === 1 ? `skipped ${joinList(ks.map(name))}: ${whys[0]}.` : `skipped ${joinList(ks.map((k) => `${name(k)} (${k.why})`))}.`;
     const next = s.state === "active" && s.nextAt !== null ? ` Next run ${this.when(s.nextAt, now)}.` : "";
-    this.tell(`${quote(s.text)}: skipped ${runName(k.at, this.config(), now)}${k.count && k.count > 1 ? ` and ${k.count - 1} more` : ""}: ${k.why}.${next}`, now);
+    this.tell(`${quote(s.text)}: ${what}${next}`, now);
     return { ...s, skipToldAt: now };
   }
 

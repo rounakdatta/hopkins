@@ -673,7 +673,8 @@ describe("review round 2", () => {
     w.env.clock.set(new Date(ist("2026-12-04T23:00")).toISOString());
     book.tick(w.env.clock.now());
     expect(book.get(r.series.id)!.skips.map((k) => fmt(k.at))).toEqual(["2026-12-04 16:00", "2026-12-04 21:00"]);
-    expect(told).toEqual([`"Lyric accounts auth refresh": skipped the 4pm run: hopkins was offline then. Next run 9pm.`]);
+    // One note for the tick, said after the schedule moved: both skips, and the real next run (review round 3).
+    expect(told).toEqual([`"Lyric accounts auth refresh": skipped the 4pm run and the 9pm run: hopkins was offline then. Next run tomorrow 1am.`]);
     // The next run made starts a new streak.
     w.env.clock.set(new Date(ist("2026-12-05T01:00")).toISOString());
     book.tick(w.env.clock.now());
@@ -698,5 +699,25 @@ describe("review round 2", () => {
     expect(w.env.store.getTask("t_prereq")!.state).toBe("cancelled");
     expect(w.env.store.getTask("t_working")!.state).toBe("running");
     expect(s.id).toBeTruthy();
+  });
+});
+
+describe("review round 3", () => {
+  it("a fallback cancelled between tries does not swallow a slot: its retry time is not a run", () => {
+    const told: string[] = [];
+    const w = world();
+    const book = new SeriesBook(w.env.store, w.tasks, w.env.reminders, w.env.clock, w.env.config, silentLogger, idFactory(), (t) => void told.push(t));
+    const r = book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
+    if (!r.ok) throw new Error(r.error);
+    // Left by an older hopkins: a one-off that ran at 4pm, failed, and is set to be tried again at 9:05pm.
+    w.env.store.putTask({ id: "t_oldre", text: "Lyric accounts auth refresh (backstop)", instructions: "x", scope: "personal", state: "scheduled", tz: IST, dueAt: ist("2026-12-04T21:05"), cwd: r.series.cwd, agentId: null, attempts: 1, retry: { n: 2, of: 3, why: "SSO down", reason: "later" }, createdAt: w.env.clock.now(), updatedAt: w.env.clock.now(), source: w.source });
+    w.env.clock.set(new Date(ist("2026-12-04T17:00")).toISOString());
+    book.tick(w.env.clock.now());
+    expect(w.env.store.getTask("t_oldre")!.state).toBe("cancelled");
+    for (const t of w.env.store.tasks().filter((x) => x.series)) w.env.store.putTask({ ...t, state: "done", attempts: 1, agentId: "a16", report: "ok", finishedAt: w.env.clock.now() });
+    // hopkins restarts 20:58 → 21:10, inside the grace: 9pm runs late.
+    w.env.clock.set(new Date(ist("2026-12-04T21:10")).toISOString());
+    book.tick(w.env.clock.now());
+    expect(w.runs(r.series.id).map((t) => fmt(t.series!.at))).toEqual(["2026-12-04 16:00", "2026-12-04 21:00"]);
   });
 });
