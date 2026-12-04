@@ -11,6 +11,7 @@ import { Retries } from "../server/retry";
 import type { HostProbe, RunSignals } from "../server/signals";
 import type { RunView } from "../server/task-port";
 import { TaskRunner, Tasks, type TaskPort, type TaskReporter } from "../server/tasks";
+import { SeriesBook } from "../server/series";
 import { TabCloser } from "../server/tab-closer";
 import type { LastTurn } from "../server/transcript";
 import { buildToday } from "../server/today";
@@ -104,6 +105,10 @@ export class Sim {
   tasks: Tasks;
   runner: TaskRunner;
   closer: TabCloser;
+  /** Recurring tasks (0.5.2): ticked before the runner, as the plugin does. */
+  book: SeriesBook;
+  /** Outcomes kept quiet (a recurring task's healthy report), as the plugin's reporter does. */
+  readonly quieted: Task[] = [];
   /** How many times hopkins itself restarted (see restartPlugin). */
   pluginRestarts = 0;
   readonly agents = new Map<string, SimAgent>();
@@ -131,15 +136,20 @@ export class Sim {
     this.load = options.load ?? 0.5;
     this.freeMemory = options.freeMemory ?? 60;
     this.ready = options.ready ?? new Set();
-    [this.tasks, this.runner, this.closer] = this.wire();
+    [this.tasks, this.runner, this.closer, this.book] = this.wire();
     this.source = { via: "agent", agentId: "asker", agentTitle: "planning", cwd: home, at: this.env.clock.now() };
   }
 
   /** hopkins's task side over the current store: what a plugin start builds. */
-  private wire(): [Tasks, TaskRunner, TabCloser] {
+  private wire(): [Tasks, TaskRunner, TabCloser, SeriesBook] {
     const tasks = new Tasks(this.env.store, this.env.reminders, this.env.clock, this.env.config);
+    const book = new SeriesBook(this.env.store, tasks, this.env.reminders, this.env.clock, this.env.config, silentLogger, idFactory());
     const reporter: TaskReporter = {
-      report: (t) => {
+      report: (t, _now, retryAt) => {
+        if (retryAt === undefined && book.isQuiet(t)) {
+          this.quieted.push(structuredClone(t));
+          return;
+        }
         this.told.push(structuredClone(t));
         // As the delivery queue does: the outcome waits to be sent to the hopkins conversation.
         this.env.store.putDelivery({ id: `d_sim${++this.seq}`, reminderIds: [], kind: "note", task: { id: t.id, state: t.state }, createdAt: this.now, state: "pending", attempts: 0 });
@@ -154,7 +164,8 @@ export class Sim {
     runner.host = { cores: () => this.options.cores ?? 6, load: () => this.load, freeMemoryPercent: () => this.freeMemory } satisfies HostProbe;
     runner.prereqs = { check: async (name: string) => ({ ok: this.ready.has(name), step: `${name} is not ready: fix it.` }) } satisfies Prereqs;
     const closer = new TabCloser(this.env.store, () => (this.connected ? this.port : null), this.env.clock, this.env.config, silentLogger, (id) => runner.wasAtWork(id));
-    return [tasks, runner, closer];
+    runner.series = book;
+    return [tasks, runner, closer, book];
   }
 
   /**
@@ -171,7 +182,7 @@ export class Sim {
     store.load();
     const reminders = new Reminders(store, this.env.clock, this.env.config, idFactory());
     this.env = { ...this.env, store, reminders };
-    [this.tasks, this.runner, this.closer] = this.wire();
+    [this.tasks, this.runner, this.closer, this.book] = this.wire();
     this.pluginRestarts += 1;
     if (this.connected) this.runner.recover();
   }
@@ -515,6 +526,7 @@ export class Sim {
         if (d.state === "pending" && this.now - d.createdAt >= deliveryMs) this.env.store.putDelivery({ ...d, state: "sent", sentAt: d.createdAt + deliveryMs });
       }
       if (this.connected) {
+        this.book.tick(this.now);
         this.runner.tick(this.now);
         void this.closer.tick(this.now);
       }
