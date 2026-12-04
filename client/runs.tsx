@@ -7,7 +7,7 @@ import { Pressable, Text, View } from "react-native";
 import { useSubscription } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { runsWatch } from "../shared/rpc";
-import { allAtWork, filterRuns, groupRuns, runAsks, runLine, runsHeadline, type Run, type RunsView } from "../shared/runs";
+import { allAtWork, filterRuns, groupRuns, runAsks, runLabel, runLine, runsHeadline, type Run, type RunsView } from "../shared/runs";
 import { Button, Card, Fold, Rows, Section, Spinner, type } from "./kit";
 import { space, tabular, type Colors } from "./theme";
 
@@ -140,11 +140,6 @@ const STATE_WORDS: Record<Run["state"], string> = {
   scheduled: "waiting to start",
 };
 
-/** The row's label, as on Today: its time ("12:24pm"; "Yesterday 10:57pm" another day), or since when it has been at work. */
-export function runLabel(run: Pick<Run, "state" | "day" | "time">): string {
-  const at = run.day === "Today" ? run.time : `${run.day} ${run.time}`;
-  return run.state === "running" ? `Since ${run.day === "Today" ? at : at.charAt(0).toLowerCase() + at.slice(1)}` : at;
-}
 
 /** The meta line: an icon only for what needs a look (a question, a stall, didn't work), as on Today. */
 function RunMeta(props: { colors: Colors; run: Run; text: string; warning: boolean; lines: number }) {

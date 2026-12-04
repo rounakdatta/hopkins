@@ -54,6 +54,8 @@ export interface StartOptions {
   log?: Logger;
   clock?: Clock;
   tickMs?: number;
+  /** How often open views are looked at again for labels that move with the clock (tests make it short). */
+  refreshMs?: number;
   /** How long after connecting the earlier runs' workspaces get their names, and the wait before another go (tests make them short). */
   nameRunsAfterMs?: number;
   nameRunsRetryMs?: number;
@@ -268,19 +270,21 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
   const NOTIFY_MS = 25;
   let todayKey: string | null = null;
   let runsKey: string | null = null;
+  /** Sends the view to every open Today that has not seen it (`joining`, a new one, gets it either way). */
+  const publishToday = (view: TodayView, joining?: (view: TodayView) => void) => {
+    const quiet = { health: { ...view.health, lastTickAt: null } };
+    if (!sameAs(todayKey, view, quiet)) {
+      todayKey = keyOf(view, quiet);
+      for (const push of watchers) push(view);
+    } else joining?.(view);
+  };
   let notifyTimer: ReturnType<typeof setTimeout> | null = null;
   const notifyWatchers = () => {
     if (notifyTimer || watchers.size + runWatchers.size + cardWatchers.size === 0) return;
     notifyTimer = setTimeout(() => {
       notifyTimer = null;
-      if (watchers.size > 0) {
-        const view = today();
-        const quiet = { health: { ...view.health, lastTickAt: null } };
-        if (!sameAs(todayKey, view, quiet)) {
-          todayKey = keyOf(view, quiet);
-          for (const push of watchers) push(view);
-        }
-      } else todayKey = null;
+      if (watchers.size > 0) publishToday(today());
+      else todayKey = null;
       if (runWatchers.size > 0) {
         const view = buildRuns(store, config, clock.now());
         if (!sameAs(runsKey, view)) {
@@ -600,7 +604,12 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       void context.push(view).catch(() => runWatchers.delete(push));
     };
     runWatchers.add(push);
-    push(buildRuns(store, config, clock.now()));
+    const view = buildRuns(store, config, clock.now());
+    if (sameAs(runsKey, view)) push(view);
+    else {
+      runsKey = keyOf(view);
+      for (const each of runWatchers) each(view);
+    }
     await new Promise<void>((resolve) => {
       if (context.signal.aborted) resolve();
       else context.signal.addEventListener("abort", () => resolve(), { once: true });
@@ -614,7 +623,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       void context.push(view).catch(() => watchers.delete(push));
     };
     watchers.add(push);
-    push(today());
+    publishToday(today(), push);
     // The subscription lives as long as this promise is pending: settle it only when the app lets go.
     await new Promise<void>((resolve) => {
       if (context.signal.aborted) resolve();
@@ -638,7 +647,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       .maybeRun()
       .then(notifyWatchers)
       .catch((err) => log.warn("noticing failed", { error: errorText(err) }));
-  }, 30_000);
+  }, options.refreshMs ?? 30_000);
   (refresh as { unref?: () => void }).unref?.();
   log.info("started", { reminders: store.reminders().length });
 
