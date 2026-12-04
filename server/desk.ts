@@ -10,6 +10,7 @@ import type { Config } from "./config";
 import type { Reminders } from "./reminders";
 import type { Store } from "./store";
 import { liveOf } from "./supervision-view";
+import { liveSeries, timesBetween, wordsOf } from "./series-view";
 
 /** The most days one Week or Month request may ask for (six weeks: a month's grid). */
 export const MAX_DAYS = 42;
@@ -99,7 +100,41 @@ export function basketBetween(store: Store, cfg: Config, start: number, end: num
       scope: a.scope,
     });
   }
-  return out.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key));
+  return groupSeries(out, store, cfg).sort((a, b) => b.at - a.at || a.key.localeCompare(b.key));
+}
+
+/**
+ * A recurring task's runs that finished on one day are one card (the latest on its face, every run
+ * of the day in it), not five cards a day. Its key stays the same all day, so the next run's
+ * outcome replaces the face rather than adding a card.
+ */
+function groupSeries(entries: BasketEntry[], store: Store, cfg: Config): BasketEntry[] {
+  const seriesOf = new Map<string, string>();
+  for (const t of store.tasks()) if (t.series) seriesOf.set(t.id, t.series.id);
+  for (const a of store.archive()) if (a.series) seriesOf.set(a.id, a.series.id);
+  const groups = new Map<string, BasketEntry[]>();
+  const out: BasketEntry[] = [];
+  for (const e of entries) {
+    const sid = e.kind === "task" ? seriesOf.get(e.id) : undefined;
+    if (!sid) {
+      out.push(e);
+      continue;
+    }
+    const key = `s:${sid}@${formatLocalDate(localDateOf(e.at, cfg.tz))}`;
+    groups.set(key, [...(groups.get(key) ?? []), e]);
+  }
+  for (const [key, runs] of groups) {
+    const sorted = [...runs].sort((a, b) => b.at - a.at);
+    const lead = sorted[0]!;
+    const cost = sorted.reduce((sum, e) => sum + (e.costUsd ?? 0), 0);
+    out.push({
+      ...lead,
+      key,
+      ...(cost > 0 ? { costUsd: cost } : {}),
+      series: { id: seriesOf.get(lead.id)!, runs: sorted.map((e) => ({ id: e.id, time: e.time, outcome: e.outcome, detail: e.detail, agentId: e.agentId ?? null })) },
+    });
+  }
+  return out;
 }
 
 /**
@@ -188,8 +223,34 @@ export function comingBetween(store: Store, reminders: Reminders, cfg: Config, n
     }
   }
   for (const t of store.tasks()) {
-    if (t.state !== "scheduled" || t.kind === "check" || t.dueAt < from || t.dueAt >= end) continue;
+    // A recurring task's run is its series' card (below), not a card of its own.
+    if (t.state !== "scheduled" || t.kind === "check" || t.series || t.dueAt < from || t.dueAt >= end) continue;
     out.push({ key: `t:${t.id}`, kind: "task", id: t.id, text: t.text, at: t.dueAt, time: timeLabel(t.dueAt, cfg.tz, cfg.clock), repeat: null, projected: false, important: false, asks: false, scope: t.scope });
+  }
+  // A recurring task: one card for each day it runs, with that day's times ("11am, 4pm and 9pm").
+  for (const series of liveSeries(store)) {
+    const byDay = new Map<string, number[]>();
+    for (const at of timesBetween(series, from, end, now, 2_000)) {
+      const day = formatLocalDate(localDateOf(at, cfg.tz));
+      byDay.set(day, [...(byDay.get(day) ?? []), at]);
+    }
+    const words = wordsOf(series, cfg).short;
+    for (const [day, times] of byDay) {
+      out.push({
+        key: `s:${series.id}@${day}`,
+        kind: "task",
+        id: series.id,
+        text: series.text,
+        at: times[0]!,
+        time: timeLabel(times[0]!, cfg.tz, cfg.clock),
+        repeat: words,
+        projected: times[0] !== series.nextAt,
+        important: false,
+        asks: false,
+        scope: series.scope,
+        series: { id: series.id, times: times.map((t) => timeLabel(t, cfg.tz, cfg.clock)) },
+      });
+    }
   }
   return out.sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
 }

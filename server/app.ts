@@ -26,6 +26,7 @@ import { Scheduler } from "./scheduler";
 import { PaseoTaskPort, TASK_LABEL } from "./task-port";
 import { TabCloser } from "./tab-closer";
 import { TaskRunner, Tasks } from "./tasks";
+import { SeriesBook } from "./series";
 import { fileSignals, hostProbe } from "./signals";
 import { HostPrereqs } from "./prereqs";
 import { Conditions } from "./conditions";
@@ -92,6 +93,13 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     () => (link.connected ? taskPort : null),
     {
       report: (task, now, retryAt) => {
+        // Quiet when healthy (a recurring task that asked for it): a done report that matches is kept
+        // on its row and in Runs, and not told. Anything else is told as usual.
+        if (retryAt === undefined && book.isQuiet(task)) {
+          store.event("task-quiet", { id: task.id, series: task.series?.id });
+          changed();
+          return;
+        }
         queue.enqueueTask(task, now, retryAt);
         changed();
       },
@@ -105,6 +113,9 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     getConfig,
     log,
   );
+  // Recurring tasks: each time one is due, an ordinary task of that time is made (the runner starts it).
+  const book = new SeriesBook(store, tasks, reminders, clock, getConfig, log);
+  runner.series = book;
   // A done task's runs close their tabs (archived: nothing is lost) once its report has reached the user.
   const closer = new TabCloser(store, () => (link.connected ? taskPort : null), clock, getConfig, log, (agentId) => runner.wasAtWork(agentId));
   // How runs are watched: their own records, the host's room, and what a task needs before it starts.
@@ -128,6 +139,13 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
   const scheduler = new Scheduler(reminders, queue, clock, getConfig, log, recaps, {
     tick: (now) => {
       conditions.tick(now);
+      // Before the runner, so a run whose time came is started in the same tick. Kept apart: a fault
+      // here must never hold back one-off tasks or the runs at work.
+      try {
+        book.tick(now);
+      } catch (err) {
+        log.error("recurring tasks could not be advanced", { error: errorText(err) });
+      }
       runner.tick(now);
       digest(now);
       void closer.tick(now).catch((err) => log.warn("closing finished runs' tabs failed", { error: errorText(err) }));
@@ -341,6 +359,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     suggestions,
     backfill,
     tasks,
+    series: book,
     runner,
     conditions,
     checkins,
@@ -451,6 +470,17 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
 
   server.handle(taskRpc, async (input, context) => {
     link.adopt(context.paseo);
+    // A recurring task's own row: pause, resume, stop repeating, or an extra run now.
+    if (input.id.startsWith("s_")) {
+      const r =
+        input.action === "pause" ? book.pause(input.id) : input.action === "resume" ? book.resume(input.id) : input.action === "run-now" ? book.runNow(input.id) : input.action === "cancel" || input.action === "stop" ? book.cancel(input.id) : null;
+      if (!r) return { ok: false, message: "That does not apply to a recurring task." };
+      if (r.ok) {
+        changed();
+        return { ok: true, message: r.message };
+      }
+      return { ok: false, message: r.error };
+    }
     const act = {
       cancel: () => runner.cancel(input.id),
       "run-now": () => runner.runNow(input.id),
