@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { ArchivedTaskSchema, BackfillStateSchema, DeliverySchema, idleBackfill, ReminderSchema, SuggestionSchema, TaskSchema, type ArchivedTask, type BackfillState, type Delivery, type Reminder, type Suggestion, type Task } from "../shared/model";
+import { ArchivedTaskSchema, BackfillStateSchema, DeliverySchema, idleBackfill, ReminderSchema, SeriesSchema, SuggestionSchema, TaskSchema, type ArchivedTask, type BackfillState, type Delivery, type Reminder, type Series, type Suggestion, type Task } from "../shared/model";
 import { errorText, type Logger } from "./log";
 
 const RecapStateSchema = z.object({
@@ -45,10 +45,15 @@ const StateSchema = z.looseObject({
    * tabs are closed (0.5.1: runs done before it are left to the one-time tidy, never closed by surprise).
    */
   supervisor: z.looseObject({ digestAt: z.number().optional(), closeRunsSince: z.number().optional() }).default({}).catch({}),
+  /**
+   * Recurring tasks (0.5.2). A new key: an older hopkins keeps it as it is (unknown keys are kept)
+   * and simply starts no runs for it. Read one by one, like tasks (see splitSeries).
+   */
+  series: z.array(SeriesSchema).default([]),
 });
 export type State = z.infer<typeof StateSchema>;
 
-const emptyState = (): State => ({ version: 1, reminders: [], deliveries: [], thread: { agentId: null }, recaps: { morning: null, evening: null, sent: {} }, suggestions: [], cursors: {}, backfill: idleBackfill(), tasks: [], archive: [], outages: {}, supervisor: {} });
+const emptyState = (): State => ({ version: 1, reminders: [], deliveries: [], thread: { agentId: null }, recaps: { morning: null, evening: null, sent: {} }, suggestions: [], cursors: {}, backfill: idleBackfill(), tasks: [], archive: [], outages: {}, supervisor: {}, series: [] });
 
 /**
  * Reads the file's tasks one by one: a task this release cannot read (a later release's, or a
@@ -63,6 +68,16 @@ function splitTasks(raw: unknown): { raw: unknown; aside: unknown[] } {
   for (const t of all) (TaskSchema.safeParse(t).success ? keep : aside).push(t);
   const earlier = (raw as { tasksAside?: unknown }).tasksAside;
   return { raw: { ...(raw as object), tasks: keep }, aside: [...(Array.isArray(earlier) ? earlier : []), ...aside] };
+}
+
+/** The same for recurring tasks: one this release cannot read is kept aside as it was, never lost. */
+function splitSeries(raw: unknown): { raw: unknown; aside: unknown[] } {
+  if (!raw || typeof raw !== "object" || !Array.isArray((raw as { series?: unknown }).series)) return { raw, aside: [] };
+  const keep: unknown[] = [];
+  const aside: unknown[] = [];
+  for (const x of (raw as { series: unknown[] }).series) (SeriesSchema.safeParse(x).success ? keep : aside).push(x);
+  const earlier = (raw as { seriesAside?: unknown }).seriesAside;
+  return { raw: { ...(raw as object), series: keep }, aside: [...(Array.isArray(earlier) ? earlier : []), ...aside] };
 }
 
 const STATE_FILE = "state.json";
@@ -84,6 +99,8 @@ export class Store {
   private state: State = emptyState();
   /** Tasks this release could not read, kept as they were (see splitTasks). */
   private aside: unknown[] = [];
+  /** Recurring tasks this release could not read, kept as they were (see splitSeries). */
+  private seriesAside: unknown[] = [];
   private readonly file: string;
   private readonly backup: string;
   private readonly journal: string;
@@ -109,11 +126,15 @@ export class Store {
     for (const candidate of [this.file, this.backup]) {
       if (!fs.existsSync(candidate)) continue;
       try {
-        const { raw, aside } = splitTasks(JSON.parse(fs.readFileSync(candidate, "utf8")));
+        const { raw: withTasks, aside } = splitTasks(JSON.parse(fs.readFileSync(candidate, "utf8")));
+        const { raw, aside: seriesAside } = splitSeries(withTasks);
         this.state = StateSchema.parse(raw);
         delete (this.state as { tasksAside?: unknown }).tasksAside;
+        delete (this.state as { seriesAside?: unknown }).seriesAside;
         this.aside = aside;
+        this.seriesAside = seriesAside;
         if (aside.length) this.log.warn("some tasks could not be read; they are kept as they are", { count: aside.length });
+        if (seriesAside.length) this.log.warn("some recurring tasks could not be read; they are kept as they are", { count: seriesAside.length });
         if (candidate === this.backup) this.log.warn("state restored from backup");
         this.migrate();
         return;
@@ -154,7 +175,7 @@ export class Store {
   }
 
   save(): void {
-    const json = `${JSON.stringify(this.aside.length ? { ...this.state, tasksAside: this.aside } : this.state)}\n`;
+    const json = `${JSON.stringify({ ...this.state, ...(this.aside.length ? { tasksAside: this.aside } : {}), ...(this.seriesAside.length ? { seriesAside: this.seriesAside } : {}) })}\n`;
     const tmp = `${this.file}.tmp-${process.pid}`;
     const fd = fs.openSync(tmp, "w", 0o600);
     try {
@@ -335,6 +356,7 @@ export class Store {
           agentId: t.agentId,
           ...(t.tries?.length ? { tries: t.tries.length } : {}),
           ...(t.costUsd !== undefined ? { costUsd: t.costUsd } : {}),
+          ...(t.series ? { series: { id: t.series.id, at: t.series.at } } : {}),
         });
       }
       const cutoff = task.updatedAt - ARCHIVE_DAYS * 86_400_000;
@@ -416,6 +438,29 @@ export class Store {
 
   removeTask(id: string): void {
     this.state.tasks = this.state.tasks.filter((t) => t.id !== id);
+  }
+
+  // --- recurring tasks ---------------------------------------------------------------------
+
+  series(): readonly Series[] {
+    return this.state.series;
+  }
+
+  getSeries(id: string): Series | undefined {
+    return this.state.series.find((s) => s.id === id);
+  }
+
+  putSeries(series: Series): void {
+    const i = this.state.series.findIndex((s) => s.id === series.id);
+    if (i === -1) this.state.series.push(series);
+    else this.state.series[i] = series;
+    // Ended and cancelled ones are kept a while (Runs and the list still name them), then let go:
+    // their runs stay, as tasks, wherever tasks are kept.
+    const over = this.state.series.filter((s) => s.state === "ended" || s.state === "cancelled");
+    if (over.length > 50) {
+      const drop = new Set(over.sort((a, b) => a.updatedAt - b.updatedAt).slice(0, over.length - 50).map((s) => s.id));
+      this.state.series = this.state.series.filter((s) => !drop.has(s.id));
+    }
   }
 
   backfill(): BackfillState {

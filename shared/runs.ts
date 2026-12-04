@@ -52,6 +52,10 @@ export const RunSchema = z.object({
   /** While it works or waits: how it is doing, in one line ("3h 12m · last activity 2 min ago"), and whether it is quiet or stalled. */
   live: z.string().nullable().optional(),
   liveState: z.string().nullable().optional(),
+  /** A recurring task: all its runs are this one entry (the one that matters most now on its face). */
+  series: z.object({ id: z.string(), repeat: z.string(), runs: z.number() }).optional(),
+  /** Its other runs, newest first: each opens from here. */
+  earlier: z.array(z.object({ id: z.string(), agentId: z.string(), when: z.string(), state: TaskStateSchema, report: z.string().nullable() })).optional(),
 });
 export type Run = z.infer<typeof RunSchema>;
 
@@ -92,7 +96,7 @@ export function filterRuns(runs: readonly Run[], query: string): Run[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [...runs];
   return runs.filter((r) => {
-    const hay = `${r.title} ${r.report ?? ""}`.toLowerCase();
+    const hay = `${r.title} ${r.report ?? ""} ${(r.earlier ?? []).map((e) => e.report ?? "").join(" ")}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }

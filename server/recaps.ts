@@ -3,7 +3,8 @@
 // within three hours; later than that, the day's recap is skipped, not stacked.
 
 import type { RecapKind, Reminder, Task } from "../shared/model";
-import { addDays, formatClock, formatLocalDate, localDateOf, zonedToInstant } from "../shared/time";
+import { addDays, formatClock, formatLocalDate, localDateOf, timeLabel, zonedToInstant } from "../shared/time";
+import { liveSeries, timesBetween, wordsOf } from "./series-view";
 import { parseTimeOfDay } from "../shared/when";
 import type { Config } from "./config";
 import type { Clock, Reminders, Result } from "./reminders";
@@ -27,6 +28,17 @@ export interface RecapData {
   workedOn: string[];
   /** Tasks, as the Today screen has them: waiting on them, under way, and still to come today (and tomorrow, in the evening). */
   tasks: { needYou: Task[]; running: Task[]; today: Task[]; tomorrow: Task[]; paused?: Task[] };
+  /** Recurring tasks, each once with its times still to come today (and tomorrow's, in the evening): "Lyric accounts auth refresh: 4pm, 9pm". */
+  series?: { today: SeriesTimes[]; tomorrow: SeriesTimes[] };
+}
+
+/** A recurring task in a daily note: its words, and its times that day as people say them. */
+export interface SeriesTimes {
+  text: string;
+  scope: string;
+  times: string[];
+  /** "5 times a day", for the note to say it repeats. */
+  repeat: string;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -132,6 +144,20 @@ export class Recaps {
         today: tasksDue(startOfTomorrow),
         tomorrow: kind === "evening" ? tasksDue(endOfTomorrow, startOfTomorrow) : [],
       },
+      series: {
+        today: this.seriesTimes(now, now, startOfTomorrow),
+        tomorrow: kind === "evening" ? this.seriesTimes(now, startOfTomorrow, endOfTomorrow) : [],
+      },
     };
+  }
+
+  /** Each active recurring task with its times between two instants, once, soonest first. */
+  private seriesTimes(now: number, start: number, end: number): SeriesTimes[] {
+    const c = this.config();
+    return liveSeries(this.store)
+      .map((s) => ({ s, times: timesBetween(s, start, end, now, 48) }))
+      .filter((x) => x.times.length > 0)
+      .sort((a, b) => a.times[0]! - b.times[0]!)
+      .map(({ s, times }) => ({ text: s.text, scope: s.scope, times: times.map((t) => timeLabel(t, c.tz, c.clock)), repeat: wordsOf(s, c).short }));
   }
 }

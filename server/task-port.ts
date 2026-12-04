@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import type { Task } from "../shared/model";
 import { runTitle } from "../shared/runs";
+import { timeLabel } from "../shared/time";
 import type { Config } from "./config";
 import type { FinishResult } from "./delivery";
 import { every } from "./paseo-pages";
@@ -31,8 +32,10 @@ const OPEN_MS = 60_000;
 type Workspace = Awaited<ReturnType<PaseoApi["workspaces"]["open"]>>;
 
 /** A run's tab title: its task, and which try it is when it is not the first. */
-export function runTabTitle(task: Pick<Task, "text" | "attempts">): string {
-  return task.attempts > 1 ? `${runTitle(task.text)} · try ${task.attempts}` : runTitle(task.text);
+export function runTabTitle(task: Pick<Task, "text" | "attempts"> & Partial<Pick<Task, "series" | "tz">>, clock: "12h" | "24h" = "12h"): string {
+  // A recurring task's runs share its words: the run's own time tells its tabs apart ("… · 4pm").
+  const name = task.series && task.tz ? `${runTitle(task.text, 60)} · ${timeLabel(task.series.at, task.tz, clock)}` : runTitle(task.text);
+  return task.attempts > 1 ? `${name} · try ${task.attempts}` : name;
 }
 
 /**
@@ -75,7 +78,7 @@ export class PaseoTaskPort implements TaskPort {
   private async createIn(task: Task, cfg: Config, background: boolean, api: ReturnType<PaseoTaskPort["api"]>) {
     const workspace = await this.folderWorkspace(task.cwd, !background);
     const request = {
-      title: runTabTitle(task),
+      title: runTabTitle(task, cfg.clock),
       labels: { [THREAD_LABEL]: "task", [TASK_LABEL]: task.id },
       // Hooks see an agent's metadata but not its labels: this is how they know a run.
       metadata: { [TASK_LABEL]: task.id },

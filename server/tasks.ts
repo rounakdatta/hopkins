@@ -295,9 +295,9 @@ export class Tasks {
     return formatWhen(task.dueAt, cfg.tz, now, cfg.clock);
   }
 
-  create(input: CreateTaskInput, source: Source, scope: Scope): Result<{ task: Task; confirmation: string }> {
+  /** What a task and a recurring task both need: its words, a whole brief, a folder that exists, how it is watched. */
+  prepare(input: CreateTaskInput, source: Source, scope: Scope): Result<{ text: string; instructions: string; cwd: string; supervise: Supervise | null }> {
     const cfg = this.config();
-    const now = this.clock.now();
     const text = normalizeText(input.text ?? "");
     if (!text) return { ok: false, error: "text is empty: say what to do, in their words" };
     const instructions = (input.instructions ?? "").trim();
@@ -310,14 +310,23 @@ export class Tasks {
     if (instructions.length > MAX_BRIEF) {
       return { ok: false, error: `the brief is ${instructions.length.toLocaleString("en")} characters; at most ${MAX_BRIEF.toLocaleString("en")} fit. Shorten it (point to files and notes instead of pasting them)` };
     }
+    const cwd = this.folderFor(input.cwd, scope, source, cfg);
+    if (!cwd.ok) return cwd;
+    return { ok: true, text, instructions, cwd: cwd.folder, supervise: superviseFrom(input) };
+  }
+
+  create(input: CreateTaskInput, source: Source, scope: Scope): Result<{ task: Task; confirmation: string }> {
+    const cfg = this.config();
+    const now = this.clock.now();
+    const base = this.prepare(input, source, scope);
+    if (!base.ok) return base;
+    const { text, instructions } = base;
     const ctx = this.reminders.whenContext(now);
     const parsed = parseWhen(input.when ?? "", ctx);
     if (!parsed.ok) {
       return { ok: false, error: `${parsed.reason}. Ask the user when, offering these options`, needsTime: true, suggestions: parsed.suggestions ?? suggestTimes(undefined, ctx) };
     }
     if (parsed.instant < now - 60_000) return { ok: false, error: "that time has already passed" };
-    const cwd = this.folderFor(input.cwd, scope, source, cfg);
-    if (!cwd.ok) return cwd;
     let by: number | undefined;
     if (input.by?.trim()) {
       const deadline = parseWhen(input.by, ctx);
@@ -325,7 +334,7 @@ export class Tasks {
       if (deadline.instant <= Math.max(parsed.instant, now)) return { ok: false, error: "the deadline is before the task's time" };
       by = deadline.instant;
     }
-    const supervise = superviseFrom(input);
+    const supervise = base.supervise;
     const task: Task = {
       id: newId("t"),
       text,
@@ -334,7 +343,7 @@ export class Tasks {
       state: "scheduled",
       tz: cfg.tz,
       dueAt: Math.max(parsed.instant, now),
-      cwd: cwd.folder,
+      cwd: base.cwd,
       agentId: null,
       attempts: 0,
       createdAt: now,
@@ -466,6 +475,8 @@ export class TaskRunner {
   /** How the runs' own signs are read (transcripts, progress files, commits) and the host's room. */
   signals: RunSignals | null = null;
   host: HostProbe | null = null;
+  /** Recurring tasks: when a series' next run is (a retry never lands on or after it). */
+  series: { nextRunOf(task: Task): number | null; wordsFor(task: Task): string | null } | null = null;
   /** The prerequisites a task can name (gpg, net:, file:, the host's own checks). */
   prereqs: Prereqs | null = null;
   /** Tasks whose next step is being decided (by a model): nothing else touches them meanwhile. */
@@ -532,7 +543,9 @@ export class TaskRunner {
       // A late check still tells something about today: it simply runs. A late task runs only if
       // that still makes sense (before its deadline, or judged harmless); otherwise it waits to be asked.
       // A task hopkins itself held (queued, waiting for a reset, being picked up again) is not late.
-      if (task.kind !== "check" && !task.hold && now - task.dueAt > cfg.taskGraceMs) {
+      // A run of a recurring task is never "missed": its series skips a time it is too late for (and
+      // the next time comes anyway), so one that is still here simply starts.
+      if (task.kind !== "check" && !task.series && !task.hold && now - task.dueAt > cfg.taskGraceMs) {
         if (this.retries) void this.lateOrMissed(task.id);
         else this.settle(task.id, { state: "missed" }, now);
         continue;
@@ -866,7 +879,7 @@ export class TaskRunner {
     if (!port || !claimed || claimed.state !== "scheduled" || this.following.has(id)) return;
     const cfg = this.config();
     const now = this.clock.now();
-    const base = claimed.kind === "check" ? (this.checks?.prompt(claimed) ?? null) : taskPrompt(claimed, cfg, now);
+    const base = claimed.kind === "check" ? (this.checks?.prompt(claimed) ?? null) : taskPrompt(claimed, cfg, now, this.series?.wordsFor(claimed) ?? null);
     if (base === null) {
       // Its reminder is gone or closed: nothing to check any more.
       this.put({ ...claimed, state: "cancelled", updatedAt: now, finishedAt: now });
@@ -1960,7 +1973,11 @@ export class TaskRunner {
         const task = this.store.getTask(id);
         if (!task || task.state !== "running") return;
         const why = patch.report ?? patch.error ?? "it did not work";
-        const decision = await retries.decide(task, why, advice);
+        let decision = await retries.decide(task, why, advice);
+        // A run of a recurring task is never tried again at or after the series' next run: that run
+        // does the same job (two would only overlap).
+        const nextRun = this.series?.nextRunOf(task) ?? null;
+        if (decision.retry && nextRun !== null && decision.at >= nextRun - 60_000) decision = { ...decision, retry: false, reason: "the next run of the series comes first" };
         const current = this.store.getTask(id);
         // Cancelled, or answered and moved on, while deciding: stay quiet.
         if (!current || current.state !== "running" || current.attempts !== task.attempts || this.wentOn(id)) return;
