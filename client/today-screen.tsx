@@ -181,7 +181,7 @@ export function TodayScreen(props: PluginScreenProps) {
   return (
     <View style={{ flex: 1 }} ref={stage.root as never} onLayout={onLayout}>
       {feed}
-      {noticedCount > 0 ? <NoticedPrefetch host={host} count={noticedCount} listKey={noticedKey} /> : null}
+      <NoticedPrefetch host={host} count={noticedCount} listKey={noticedKey} />
       <StageProvider api={stage.api}>
         {/* A tap on Send (or Yes) while the keyboard is up is the button's: without "handled" Android
             spends the first tap closing the keyboard. */}
@@ -521,8 +521,15 @@ function DailyNotes(props: { recaps: TodayView["recaps"] }) {
  */
 function ReviewAll(props: { host: string; count: number; listKey: string; colors: Colors; compact: boolean; snoozeOptions: TodayView["snoozeOptions"]; startAt: string | null; problem: ReactNode; onExit: () => void }) {
   const { colors } = props;
-  // A list more than five minutes old is asked for again ("Suggested today at 3pm" moves with the clock).
-  const list = useNoticedList(props.host, props.count, props.listKey, true, 5 * 60_000);
+  // A list more than five minutes old is asked for again ("Suggested today at 3pm" moves with the clock);
+  // while it cannot be had, it is asked for again now and then, as the screen says.
+  const [tick, setTick] = useState(0);
+  const list = useNoticedList(props.host, props.count, props.listKey, true, 5 * 60_000, tick);
+  useEffect(() => {
+    if (!list.failed) return;
+    const timer = setTimeout(() => setTick((n) => n + 1), 61_000);
+    return () => clearTimeout(timer);
+  }, [list.failed, tick]);
   if (!list.items) {
     return (
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl, gap: space.l }}>

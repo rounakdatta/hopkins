@@ -105,8 +105,9 @@ interface NoticedEntry {
   items: NoticedItem[] | null;
   asking: boolean;
   failures: number;
-  /** When the list (or the last failure) came in. */
-  at: number;
+  /** When the list last came in, and when the last asks failed. */
+  fetchedAt: number;
+  failedAt: number;
   /** The ask this entry waits for: an older answer that lands late never overwrites a newer one. */
   ticket: number;
 }
@@ -127,7 +128,7 @@ function tellNoticed(): void {
  * asks failed and there is no list to show. `maxAgeMs`: a list older than this is asked for again
  * (the review passes it: its time labels move with the clock); the old one shows meanwhile.
  */
-export function useNoticedList(host: string, count: number, key: string, enabled = true, maxAgeMs?: number): { items: NoticedItem[] | null; loading: boolean; failed: boolean } {
+export function useNoticedList(host: string, count: number, key: string, enabled = true, maxAgeMs?: number, tick = 0): { items: NoticedItem[] | null; loading: boolean; failed: boolean } {
   const ask = useRpc(noticedRpc);
   const subscribe = useCallback((change: () => void) => {
     noticedChanges.add(change);
@@ -145,11 +146,11 @@ export function useNoticedList(host: string, count: number, key: string, enabled
     if (known?.asking) return;
     const now = Date.now();
     const same = known?.key === key;
-    // Fresh enough, or given up on a moment ago: not asked again yet.
-    if (same && known!.items && (maxAgeMs === undefined || now - known!.at < maxAgeMs)) return;
-    if (same && !known!.items && known!.failures > 0 && now - known!.at < GIVE_UP_MS) return;
+    // Given up on a moment ago, or fresh enough: not asked again yet.
+    if (same && known!.failures > 0 && now - known!.failedAt < GIVE_UP_MS) return;
+    if (same && known!.items && (maxAgeMs === undefined || now - known!.fetchedAt < maxAgeMs)) return;
     const ticket = ++tickets;
-    noticed.set(host, { key, items: known?.items ?? null, asking: true, failures: 0, at: known?.at ?? now, ticket });
+    noticed.set(host, { key, items: known?.items ?? null, asking: true, failures: 0, fetchedAt: known?.fetchedAt ?? 0, failedAt: known?.failedAt ?? 0, ticket });
     tellNoticed();
     void (async () => {
       let failures = 0;
@@ -167,10 +168,12 @@ export function useNoticedList(host: string, count: number, key: string, enabled
       }
       const current = noticed.get(host);
       if (current?.ticket !== ticket) return; // forgotten (nothing waits) or a newer ask took over
-      noticed.set(host, { key, items: items ?? current.items, asking: false, failures: items ? 0 : failures, at: Date.now(), ticket });
+      // A failed refresh keeps the last list, and its age: the next ask (after the wait) tries again.
+      const at = Date.now();
+      noticed.set(host, items ? { key, items, asking: false, failures: 0, fetchedAt: at, failedAt: 0, ticket } : { ...current, key, asking: false, failures, failedAt: at });
       tellNoticed();
     })();
-  }, [ask, host, count, key, enabled, maxAgeMs, entry?.asking]);
+  }, [ask, host, count, key, enabled, maxAgeMs, tick, entry?.asking]);
   if (count === 0) return { items: [], loading: false, failed: false };
   const loading = !entry || entry.asking || entry.key !== key;
   return { items: entry?.items ?? null, loading, failed: !loading && !entry?.items && (entry?.failures ?? 0) > 0 };
