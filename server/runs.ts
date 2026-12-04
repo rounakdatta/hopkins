@@ -10,6 +10,7 @@ import type { PaseoApi } from "./paseo-link";
 import { every, type Page } from "./paseo-pages";
 import type { Store } from "./store";
 import { buildMetrics, liveOf, metricsLine } from "./supervision-view";
+import { wordsOf } from "./series-view";
 import { TASK_LABEL } from "./task-port";
 import { THREAD_LABEL, withTimeout } from "./thread-port";
 
@@ -45,7 +46,37 @@ export function buildRuns(store: Store, cfg: Config, now: number): RunsView {
     runs.push({ id: a.id, title: runTitle(a.text), state: a.state, agentId: a.agentId, ...at(a.dueAt), report: shorten(a.report), scope: a.scope });
   }
   runs.sort((x, y) => y.at - x.at || x.id.localeCompare(y.id));
-  return { generatedAt: now, tz: cfg.tz, runs, metrics: metricsLine(buildMetrics(store.tasks(), now)) };
+  return { generatedAt: now, tz: cfg.tz, runs: groupSeriesRuns(runs, store, cfg), metrics: metricsLine(buildMetrics(store.tasks(), now)) };
+}
+
+/**
+ * A recurring task's runs are one entry: on its face the run that matters most now (one that needs
+ * them, then one at work or waiting, else the latest), the others folded under it, newest first.
+ */
+function groupSeriesRuns(runs: Run[], store: Store, cfg: Config): Run[] {
+  const seriesOf = new Map<string, string>();
+  for (const t of store.tasks()) if (t.series) seriesOf.set(t.id, t.series.id);
+  for (const a of store.archive()) if (a.series) seriesOf.set(a.id, a.series.id);
+  const groups = new Map<string, Run[]>();
+  const out: Run[] = [];
+  for (const r of runs) {
+    const sid = seriesOf.get(r.id);
+    if (!sid) out.push(r);
+    else groups.set(sid, [...(groups.get(sid) ?? []), r]);
+  }
+  const rank = (r: Run) => (r.state === "needs-you" && r.liveState !== "paused" ? 0 : r.state === "running" || r.state === "scheduled" || r.state === "needs-you" ? 1 : 2);
+  for (const [sid, list] of groups) {
+    const newest = [...list].sort((a, b) => b.at - a.at);
+    const lead = [...newest].sort((a, b) => rank(a) - rank(b) || b.at - a.at)[0]!;
+    const series = store.getSeries(sid);
+    out.push({
+      ...lead,
+      title: runTitle(series?.text ?? lead.title),
+      series: { id: sid, repeat: series ? wordsOf(series, cfg).short : "repeats", runs: list.length },
+      earlier: newest.filter((r) => r !== lead).slice(0, 30).map((r) => ({ id: r.id, agentId: r.agentId, when: r.when, state: r.state, report: r.report })),
+    });
+  }
+  return out.sort((x, y) => y.at - x.at || x.id.localeCompare(y.id));
 }
 
 /** Whether Runs has anything to show: a task buildRuns would list, kept or archived. */

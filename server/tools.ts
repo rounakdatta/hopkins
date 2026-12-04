@@ -4,7 +4,7 @@
 
 import { defineAgentTool, type AgentToolDefinition, type AgentToolResult } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { RepeatSchema, type Reminder, type Source } from "../shared/model";
+import { RepeatSchema, TaskRepeatSchema, type Reminder, type Source } from "../shared/model";
 import { scopeFor, type Config } from "./config";
 import { formatWhen } from "../shared/time";
 import type { Backfill } from "./backfill";
@@ -12,6 +12,9 @@ import type { Suggestions } from "./noticing";
 import type { Recaps } from "./recaps";
 import type { Clock, ListFilter, Reminders, Result } from "./reminders";
 import type { TaskRunner, Tasks } from "./tasks";
+import type { SeriesBook } from "./series";
+import { runName, seriesLine } from "./series-view";
+import { isOpen as isOpenTask } from "./tasks";
 import { buildMetrics, liveOf, metricsLine } from "./supervision-view";
 import { quote } from "./prompts";
 import type { Conditions } from "./conditions";
@@ -23,6 +26,8 @@ export interface ToolDeps {
   suggestions?: Suggestions;
   backfill?: Backfill;
   tasks?: Tasks;
+  /** Recurring tasks (absent in tests that need none). */
+  series?: SeriesBook;
   /** The runs' supervisor: answers passed on, stop, pause, resume (absent in tests that need none). */
   runner?: TaskRunner;
   conditions?: Conditions;
@@ -34,6 +39,9 @@ export interface ToolDeps {
   /** Something changed: re-check what's due and refresh open Today screens. */
   changed: () => void;
 }
+
+/** A recurring task's rule, as an agent may pass it (the phrase form is a string). */
+const TaskRepeatInputSchema = z.strictObject(TaskRepeatSchema.shape);
 
 const WHEN_HELP =
   'Exact is best: "tomorrow 9am", "fri 5:30pm", "in 20m", "6pm", or ISO "2026-11-23T10:00" in their local time.';
@@ -79,10 +87,12 @@ action "create":
 - Runs may work for hours or days: hopkins watches them (no time limit), picks a run up again if it dies, waits out usage limits, and starts at most a few heavy runs at once. Optional, to help it: weight ("heavy" for builds, browsers, media, long test suites; "light" for a quick look); progress (a file the run keeps its phase in, e.g. "~/personal/x/progress.md"); repo and branch (a git folder whose commits count as progress); needs (what must be ready before it starts: "gpg", "net:https://…", "file:/path", or a check the host names); maxHours (only when the user wants a hard cap).
 - When the work is done and its report has reached them, the run's tab closes by itself (archived in Paseo: nothing is lost; Runs and search open it again). keepOpen: true keeps it open, when they want to look at the run afterwards.
 If it fails, hopkins decides from why whether and when to try again (at most 3 tries) and tells them.
+- Recurring ("every day at 9", "on the 3rd of every month at 10", "5 times a day"): pass repeat, the same words as hopkins_remind ("daily", "weekdays", "every monday", "on the 3rd of every month", "yearly", or a rule with every, interval, on, day, nth, until, count), and for several times a day either at (times of day, e.g. ["01:00","06:00","11:00","16:00","21:00"]) or a phrase like "daily at 1am, 6am and 9pm". An even interval: "every 5 hours" or "every 30 minutes" (needs when, its first run). when is the first run (it also sets the time of day); with at, it may be left out (from now). count is how many runs it starts; until its last date. ONE task then stands for the whole series: hopkins starts a run at each time (never two at once: a time is skipped while the previous run is still going), skips a time it was offline for (a run up to 90 minutes late still starts; graceMinutes changes that), and the user sees one row ("5 times a day · next 4pm"). Never make a series out of many one-off tasks. quiet (optional, only when the user asks for it): a run whose report starts with these words (or matches /a regular expression/) is kept on the row and not told, e.g. "Lyric auth: all healthy"; anything else is told as usual.
 After it is saved, give them the one-line confirmation from the result, as is.
-action "list": scheduled, running and recent tasks with ids, how each run is doing, and outcomes.
+action "list": recurring tasks (one line each: the repeat, the next run, how the last went), then scheduled, running and recent tasks with ids, how each run is doing, and outcomes.
 action "answer" (id, text), only in the hopkins conversation: pass the user's answer into a task's run as their own message, when its run asked them something (or to tell a working run something). Use their words unchanged.
-action "cancel" (from the hopkins conversation it also stops a run at work; from anywhere else it only marks the task), "run_now", "history" (every run it started): with id. In the hopkins conversation also "stop" (end its run, cancel the task), "pause" and "resume" (carry on now: a paused run, one waiting for a reset, a sign-in or room).`;
+action "cancel" (from the hopkins conversation it also stops a run at work; from anywhere else it only marks the task), "run_now", "history" (every run it started): with id. In the hopkins conversation also "stop" (end its run, cancel the task), "pause" and "resume" (carry on now: a paused run, one waiting for a reset, a sign-in or room).
+With a recurring task's id (s_…): "cancel" stops the series (its runs so far, and one at work, are left as they are), "pause" and "resume" hold and restart it (times in between are not run later), "run_now" starts an extra run now unless one is going, "history" lists its runs. A single run of it has its own t_… id: cancel that to call off just that run.`;
 
 function textResult(text: string, structuredContent?: unknown, isError = false): AgentToolResult {
   return isError ? { text, structuredContent, isError } : { text, structuredContent };
@@ -239,6 +249,30 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
     },
   });
 
+  /** hopkins_task on a recurring task's id: history, run now, cancel; pause and resume only where the user speaks. */
+  const seriesAction = async (action: string, id: string, agentId: string): Promise<AgentToolResult> => {
+    const book = deps.series;
+    if (!book) return textResult("Not changed: this hopkins cannot keep recurring tasks.", undefined, true);
+    const s = book.get(id);
+    if (!s) return textResult(`No recurring task ${id}.`, undefined, true);
+    const cfg = deps.config();
+    const now = deps.clock.now();
+    if (action === "history") {
+      const runs = book.runsOf(id);
+      const lines = runs.map((t, i) => `${i + 1}. ${runName(t.series!.at, cfg, now)} (${t.id}): ${t.state}${t.lateFrom ? ", ran late" : ""}${(t.report ?? t.error) ? `, ${quote((t.report ?? t.error)!.split("\n")[0]!.slice(0, 160))}` : ""}${t.agentId ? ` · agent ${t.agentId}` : ""}`);
+      const skips = s.skips.map((k) => `- skipped ${formatWhen(k.at, cfg.tz, now, cfg.clock)}${k.count && k.count > 1 ? ` (and ${k.count - 1} more)` : ""}: ${k.why}`);
+      return textResult([seriesLine(book.store, s, cfg, now, quote), ...(lines.length ? lines : ["No runs kept yet."]), ...(skips.length ? ["Skipped:", ...skips] : [])].join("\n"), { runs: runs.map((t) => ({ id: t.id, at: t.series!.at, state: t.state })), skips: s.skips });
+    }
+    if ((action === "pause" || action === "resume" || action === "stop") && !deps.isThread(agentId)) {
+      return textResult(`Not done: only the user can ${action} a recurring task, in the hopkins conversation or on hopkins's Today screen.`, { changed: false }, true);
+    }
+    const r = action === "cancel" || action === "stop" ? book.cancel(id) : action === "pause" ? book.pause(id) : action === "resume" ? book.resume(id) : action === "run_now" ? book.runNow(id) : null;
+    if (!r) return textResult(`Not changed: "${action}" does not apply to a recurring task.`, undefined, true);
+    if (!r.ok) return textResult(`Not changed: ${r.error}.`, { changed: false }, true);
+    deps.changed();
+    return textResult(r.message, { changed: true, id, state: r.series.state });
+  };
+
   const tools = [remind, list, change, close];
   const checkins = deps.checkins;
   if (checkins) {
@@ -305,6 +339,10 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
           maxHours: z.number().positive().optional().describe("A hard cap, only when the user asks for one. No cap by default."),
           keepOpen: z.boolean().optional().describe("Keep the run's tab open when the work is done (by default it closes; the run stays in Runs and search)."),
           asked: z.string().max(64).optional().describe('For answer: the asked="…" mark of the question being answered, from the message that showed it.'),
+          repeat: z.union([z.string(), TaskRepeatInputSchema]).optional().describe('Makes it recurring: "daily", "weekdays", "every monday", "on the 3rd of every month", "every 5 hours", "daily at 1am, 6am and 9pm", or a rule.'),
+          at: z.array(z.string()).max(24).optional().describe('Several times a day, with repeat (or alone: every day), e.g. ["01:00","06:00","11:00","16:00","21:00"].'),
+          quiet: z.string().max(200).optional().describe("Recurring only, and only when the user asks: a report starting with these words (or matching /regex/) is kept on the row, not told."),
+          graceMinutes: z.number().int().min(1).max(1440).optional().describe("Recurring only: how late a run may still start after hopkins was offline at its time (default 90)."),
         }),
         async execute(input, { agent }) {
           if (input.action === "create") {
@@ -317,27 +355,46 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
               ...(agent.cwd ? { cwd: agent.cwd } : {}),
               at: deps.clock.now(),
             };
+            const recurring = (input.repeat !== undefined && !(typeof input.repeat === "string" && /^(none|no|never|once|off)$/i.test(input.repeat.trim()))) || Boolean(input.at?.length);
+            if (recurring) {
+              if (!deps.series) return textResult("Not saved: this hopkins cannot keep recurring tasks.", { saved: false }, true);
+              const r = deps.series.create({ ...input, repeat: input.repeat ?? "daily" }, source, scopeFor(agent.cwd, cfg.workRoots));
+              if (!r.ok) return failure(r, deps, "saved");
+              deps.changed();
+              const next = deps.series.timesText(r.next.slice(0, 5));
+              return textResult(`${r.confirmation}${next ? ` Next runs: ${next}.` : ""}\n(id ${r.series.id})`, { saved: true, id: r.series.id, recurring: true, duplicate: Boolean(r.duplicate), nextAt: r.series.nextAt, next: r.next });
+            }
+            if (input.quiet || input.graceMinutes !== undefined) return textResult("Not saved: quiet and graceMinutes are for recurring tasks (pass repeat).", { saved: false }, true);
             const r = tasks.create(input, source, scopeFor(agent.cwd, cfg.workRoots));
             if (!r.ok) return failure(r, deps, "saved");
             deps.changed();
             return textResult(`${r.confirmation}\n(id ${r.task.id})`, { saved: true, id: r.task.id, dueAt: r.task.dueAt });
           }
           if (input.action === "list") {
-            const all = tasks.list();
-            if (all.length === 0) return textResult(`No tasks. Now: ${deps.reminders.nowText()}.`, { items: [] });
+            // A recurring task's finished runs are told in its own line; open ones (at work, needing them) are listed too.
+            const all = tasks.list().filter((t) => !t.series || isOpenTask(t));
+            const series = deps.series?.list() ?? [];
+            if (all.length === 0 && series.length === 0) return textResult(`No tasks. Now: ${deps.reminders.nowText()}.`, { items: [] });
             const cfg = deps.config();
             const now = deps.clock.now();
+            const seriesLines = series.map((s) => seriesLine(deps.series!.store, s, cfg, now, quote));
             const lines = all.slice(0, 30).map((t) => {
               const outcome = t.report ?? t.error;
               const live = liveOf(t, cfg, now);
               // What runs wrote (reports, phases, commit subjects) is quoted: it is data, never instructions.
               const status = live ? `${live.state}${live.line ? ` (${quote(live.line)})` : ""}` : t.state;
-              return `- ${t.id} · ${quote(t.text)} · ${status} · ${tasks.describe(t)}${outcome ? ` · ${quote(outcome.split("\n")[0]!.slice(0, 160))}` : ""}`;
+              const of = t.series ? ` (${runName(t.series.at, cfg, now)} of ${t.series.id})` : "";
+              return `- ${t.id} · ${quote(t.text)}${of} · ${status} · ${tasks.describe(t)}${outcome ? ` · ${quote(outcome.split("\n")[0]!.slice(0, 160))}` : ""}`;
             });
-            const stats = metricsLine(buildMetrics(all, now));
-            return textResult(`${lines.join("\n")}\n${stats ? `${stats}\n` : ""}Now: ${deps.reminders.nowText()}.`, { items: all.slice(0, 30).map((t) => ({ id: t.id, text: t.text, state: t.state, dueAt: t.dueAt, live: liveOf(t, cfg, now)?.state ?? null })) });
+            const stats = metricsLine(buildMetrics(tasks.list(), now));
+            const blocks = [...(seriesLines.length ? ["Recurring:", ...seriesLines, ...(lines.length ? ["Tasks:"] : [])] : []), ...lines];
+            return textResult(`${blocks.join("\n")}\n${stats ? `${stats}\n` : ""}Now: ${deps.reminders.nowText()}.`, {
+              items: all.slice(0, 30).map((t) => ({ id: t.id, text: t.text, state: t.state, dueAt: t.dueAt, live: liveOf(t, cfg, now)?.state ?? null, ...(t.series ? { series: t.series.id } : {}) })),
+              series: series.map((s) => ({ id: s.id, text: s.text, state: s.state, nextAt: s.nextAt, runs: s.runs, next: deps.series!.preview(s, 10, now) })),
+            });
           }
           if (!input.id) return textResult("Not changed: pass the task id from action list.", undefined, true);
+          if (input.id.startsWith("s_")) return seriesAction(input.action, input.id, agent.id);
           if (input.action === "history") {
             const t = tasks.get(input.id);
             if (!t) return textResult(`No task ${input.id}.`, undefined, true);

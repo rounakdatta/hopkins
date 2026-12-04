@@ -340,8 +340,96 @@ export const TaskSchema = z.looseObject({
   signInAutos: z.number().int().min(0).optional().catch(undefined),
   /** Keep its runs' tabs open when it is done (hopkins_task keepOpen). */
   keepOpen: z.boolean().optional().catch(undefined),
+  /** One run of a recurring task (0.5.2): the series, and the time it stands for (its slot). */
+  series: z.object({ id: z.string(), at: z.number() }).optional().catch(undefined),
+  /**
+   * A recurring task's backstop (0.5.2): a one-off at its next time that this release never shows or
+   * starts (the store keeps it out of the task list), and that an older hopkins, which cannot run a
+   * series, finds as an ordinary task and runs. See server/series.ts.
+   */
+  dormant: z.object({ series: z.string() }).optional().catch(undefined),
+  /** When hopkins last told the user about this task (an outcome, a retry, a stall, a long wait): a run talked about is never kept quiet. */
+  told: z.number().optional().catch(undefined),
 });
 export type Task = z.infer<typeof TaskSchema>;
+
+// ---------------------------------------------------------------------------
+// Recurring tasks (0.5.2): a task that repeats. The series keeps the brief and the rule; each time
+// it is due, hopkins makes an ordinary task of it (one run, supervised like any), linked by
+// `series`. Nothing for a later time exists until that time comes, so no view can show one card
+// per occurrence. Every field a later release adds is kept (loose), and a series this release
+// cannot read is kept aside as it was (see the store).
+
+export const TaskRepeatSchema = z.looseObject({
+  every: z.enum(["minute", "hour", "day", "week", "month", "year"]),
+  interval: z.number().int().min(1).max(100_000).optional(),
+  on: z.array(WeekdaySchema).min(1).max(7).optional(),
+  day: z.number().int().min(-1).max(31).optional(),
+  nth: z
+    .object({
+      n: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(-1)]),
+      weekday: WeekdaySchema,
+    })
+    .optional(),
+  /** Several times on each day it comes round: local "HH:MM", in order. */
+  at: z.array(z.string()).min(1).max(24).optional(),
+  until: z.string().optional(),
+  count: z.number().int().min(1).optional(),
+});
+
+/** A time it did not run, and why ("hopkins was offline then", "the previous run was still going"). */
+export const SeriesSkipSchema = z.looseObject({ at: z.number(), why: z.string(), count: z.number().int().min(1).optional() });
+export type SeriesSkip = z.infer<typeof SeriesSkipSchema>;
+
+/**
+ * - active: runs at each time
+ * - paused: no runs until resumed (the times in between are not run later)
+ * - ended: its count or its last date was reached
+ * - cancelled: stopped for good (its runs, past and under way, are kept as they are)
+ */
+export const SeriesStateSchema = z.enum(["active", "paused", "ended", "cancelled"]);
+export type SeriesState = z.infer<typeof SeriesStateSchema>;
+
+export const SeriesSchema = z.looseObject({
+  id: z.string(),
+  text: z.string(),
+  /** The brief each run works from. Never sent to the app. */
+  instructions: z.string(),
+  scope: ScopeSchema,
+  tz: z.string(),
+  cwd: z.string(),
+  repeat: TaskRepeatSchema,
+  /** Where it starts (local ISO): the first time is the first one at or after it; without `at`, it sets the time of day. */
+  anchor: z.string(),
+  state: SeriesStateSchema,
+  /** Every time up to this instant has been handled (run or skipped): the next is after it. */
+  doneUpTo: z.number(),
+  /** The next time it is due (null when it has ended or is cancelled). */
+  nextAt: z.number().nullable(),
+  /** Runs it has started (what `count` counts). */
+  runs: z.number().int().min(0),
+  /** How late a run may still start after hopkins was offline at its time, in minutes (default 90). */
+  graceMinutes: z.number().int().min(1).max(1440).optional(),
+  /** Quiet when healthy: a done report that starts with this (or matches it, written /like this/) is kept, not told. */
+  quiet: z.string().max(200).optional(),
+  /** The last few times it did not run, newest last. */
+  skips: z.array(SeriesSkipSchema).default([]),
+  supervise: SuperviseSchema.optional().catch(undefined),
+  model: z.string().optional(),
+  thinking: z.string().optional(),
+  keepOpen: z.boolean().optional(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  source: SourceSchema,
+  pausedAt: z.number().optional(),
+  endedAt: z.number().optional(),
+  /** Why it ended, in a few words ("it ran 3 times", "its last date has passed", "cancelled"). */
+  endedWhy: z.string().optional(),
+  /** When it last made a run, and when a skip was last told: a skip is told once after each run made. */
+  lastRunAt: z.number().optional(),
+  skipToldAt: z.number().optional(),
+});
+export type Series = z.infer<typeof SeriesSchema>;
 
 /**
  * A finished task that no longer fits among the last 100 kept whole: what the Week and Month views
@@ -359,6 +447,8 @@ export const ArchivedTaskSchema = z.object({
   /** Tries that failed before this outcome. */
   tries: z.number().int().min(0).optional(),
   costUsd: z.number().min(0).optional(),
+  /** One run of a recurring task (0.5.2). */
+  series: z.object({ id: z.string(), at: z.number() }).optional(),
 });
 export type ArchivedTask = z.infer<typeof ArchivedTaskSchema>;
 
@@ -461,6 +551,10 @@ export const BasketEntrySchema = z.object({
   /** A task: what its runs cost, in US dollars, when the agents said. */
   costUsd: z.number().optional(),
   scope: ScopeSchema,
+  /** A recurring task's runs that day, one card for all of them, newest first: the card shows the latest. */
+  series: z
+    .object({ id: z.string(), runs: z.array(z.object({ id: z.string(), time: z.string(), outcome: z.string(), detail: z.string().nullable(), agentId: z.string().nullable() })) })
+    .optional(),
 });
 export type BasketEntry = z.infer<typeof BasketEntrySchema>;
 
@@ -498,6 +592,8 @@ export const PileCardSchema = z.object({
   /** A check-in: it asks each time. */
   asks: z.boolean(),
   scope: ScopeSchema,
+  /** A recurring task: one card for its day, with every time it runs that day ("11am, 4pm and 9pm"). */
+  series: z.object({ id: z.string(), times: z.array(z.string()) }).optional(),
 });
 export type PileCard = z.infer<typeof PileCardSchema>;
 
@@ -595,6 +691,51 @@ export const TodayItemSchema = z.object({
 });
 export type TodayItem = z.infer<typeof TodayItemSchema>;
 
+/** A recurring task, as the app shows it: one row, at its next run. */
+export const SeriesItemSchema = z.object({
+  id: z.string(),
+  text: z.string(),
+  scope: ScopeSchema,
+  state: SeriesStateSchema,
+  /** For a row beside its time: "5 times a day", "every 5 hours", "on the 3rd of every month". */
+  repeat: z.string(),
+  /** Its times of day, when it has several: "1am, 6am, 11am, 4pm and 9pm". */
+  times: z.string().nullable(),
+  /** The next run, the day as people say it, and the time alone; null when there is none (paused, ended). */
+  nextAt: z.number().nullable(),
+  day: z.string().nullable(),
+  time: z.string().nullable(),
+  /** The next run as a phrase ("4pm", "tomorrow 1am", "Sun 3 Jan 2027, 10am"). */
+  next: z.string().nullable(),
+  /** The last thing that happened: a run (how it went), or a time it skipped (why). */
+  last: z
+    .object({
+      kind: z.enum(["run", "skip"]),
+      at: z.number(),
+      /** "11am" today, "yesterday 9pm", "Tue 1 Dec, 10am". */
+      when: z.string(),
+      /** done, failed, needs-you, running, scheduled (a retry or a start), cancelled; skipped. */
+      outcome: z.string(),
+      /** In a few words: the report's first line, why it did not work, or why it skipped. Shown as data. */
+      line: z.string().nullable(),
+      taskId: z.string().nullable(),
+    })
+    .nullable(),
+  /** The run at work now, and since when ("4pm"). */
+  running: z.object({ taskId: z.string(), since: z.string() }).nullable(),
+  runs: z.number(),
+  /** Quiet when healthy: done reports that match are kept here, not told. */
+  quiet: z.boolean(),
+  controls: z.object({ pause: z.boolean(), resume: z.boolean(), cancel: z.boolean(), runNow: z.boolean() }),
+  /** The last few runs, newest first (its picked-up card lists them). */
+  recent: z.array(z.object({ taskId: z.string(), at: z.number(), when: z.string(), outcome: z.string(), line: z.string().nullable(), agentId: z.string().nullable() })).default([]),
+  /** The last few times it did not run, newest first. */
+  skips: z.array(z.object({ when: z.string(), why: z.string(), count: z.number() })).default([]),
+  /** Its next few times, for its picked-up card ("4pm, 9pm, tomorrow 1am"). */
+  upcoming: z.string().nullable().default(null),
+});
+export type SeriesItem = z.infer<typeof SeriesItemSchema>;
+
 export const TodayViewSchema = z.object({
   generatedAt: z.number(),
   tz: z.string(),
@@ -673,6 +814,8 @@ export const TodayViewSchema = z.object({
         controls: z.object({ answer: z.boolean(), stop: z.boolean(), pause: z.boolean(), resume: z.boolean(), nudge: z.boolean() }).optional(),
         /** Every run it started, oldest first. */
         runs: z.array(z.object({ when: z.string(), how: z.string(), outcome: z.string().nullable(), why: z.string().nullable(), resumes: z.number() })).optional(),
+        /** One run of a recurring task: the series, and the time this run stands for ("4pm"). */
+        series: z.object({ id: z.string(), at: z.number(), time: z.string() }).nullable().optional(),
       }),
     )
     .default([]),
@@ -684,6 +827,8 @@ export const TodayViewSchema = z.object({
   yesterday: z.object({ date: z.string(), done: z.number(), other: z.number() }).nullable().default(null),
   /** Runs has something to show (every run, kept or archived, not only the last few days' tasks). */
   hasRuns: z.boolean().optional(),
+  /** Recurring tasks (active and paused): one row each, at the next run. Absent from a hopkins before 0.5.2. */
+  series: z.array(SeriesItemSchema).optional(),
 });
 export type TodayView = z.infer<typeof TodayViewSchema>;
 

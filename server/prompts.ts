@@ -5,7 +5,9 @@ import type { Delivery, Reminder, Task, Until } from "../shared/model";
 import { defaultQuestion } from "../shared/checkin";
 import { runTitle } from "../shared/runs";
 import type { RecapData } from "./recaps";
-import { formatDay, formatWhen, localDateOf } from "../shared/time";
+import { joinList as joinTimes } from "../shared/series";
+import { runName } from "./series-view";
+import { formatDay, formatWhen, localDateOf, timeLabel } from "../shared/time";
 import type { Config } from "./config";
 
 export const CUE_PREFIX = "<hopkins:";
@@ -126,8 +128,12 @@ export function recapCueText(delivery: Delivery, data: RecapData, now: number, c
   if (data.tasks.needYou.length) lines.push("Tasks waiting on them:", ...data.tasks.needYou.slice(0, 5).map((t, i) => `${i + 1}. ${quote(t.text)}: ${why(t)}`));
   if (data.tasks.running.length) lines.push(`Tasks under way: ${data.tasks.running.slice(0, 5).map((t) => quote(t.text)).join(", ")}`);
   if (data.tasks.paused?.length) lines.push(`Paused by them (they resume it when they like): ${data.tasks.paused.slice(0, 5).map((t) => quote(t.text)).join(", ")}`);
-  if (data.tasks.today.length) lines.push("Tasks hopkins will do today:", ...data.tasks.today.slice(0, 5).map((t, i) => `${i + 1}. ${quote(t.text)}${at(t)}`));
-  if (data.tasks.tomorrow.length) lines.push("Tasks hopkins will do tomorrow:", ...data.tasks.tomorrow.slice(0, 5).map((t, i) => `${i + 1}. ${quote(t.text)}${at(t)}`));
+  // A recurring task is one line with its times, never one line per run: "Lyric accounts auth refresh": 4pm and 9pm.
+  const recurring = (items: NonNullable<RecapData["series"]>["today"]) => items.map((x) => `${quote(x.text)} at ${joinTimes(x.times)} (it repeats: ${x.repeat})${x.scope === "work" ? " (work)" : ""}`);
+  const todayTasks = [...data.tasks.today.slice(0, 5).map((t) => `${quote(t.text)}${at(t)}`), ...recurring(data.series?.today ?? []).slice(0, 5)];
+  const tomorrowTasks = [...data.tasks.tomorrow.slice(0, 5).map((t) => `${quote(t.text)}${at(t)}`), ...recurring(data.series?.tomorrow ?? []).slice(0, 5)];
+  if (todayTasks.length) lines.push("Tasks hopkins will do today:", ...todayTasks.map((line, i) => `${i + 1}. ${line}`));
+  if (tomorrowTasks.length) lines.push("Tasks hopkins will do tomorrow:", ...tomorrowTasks.map((line, i) => `${i + 1}. ${line}`));
   if (lines.length === 1) lines.push("(The list is empty.)");
   lines.push(`</hopkins:recap>`);
   lines.push(
@@ -149,10 +155,12 @@ export function noteCueText(delivery: Delivery): string {
 }
 
 /** The first message of the agent that does a task. It starts fresh: the brief is all it knows of the request. */
-export function taskPrompt(task: Task, cfg: Config, now: number): string {
+export function taskPrompt(task: Task, cfg: Config, now: number, seriesWords?: string | null): string {
   const asked = task.source.agentTitle ? ` in the conversation "${task.source.agentTitle.slice(0, 80)}"` : "";
   return [
-    `hopkins started this conversation to do something the user asked for${asked} on ${formatDay(localDateOf(task.createdAt, cfg.tz))}, for ${formatWhen(task.dueAt, cfg.tz, now, cfg.clock)}. They are not watching it. When you stop, hopkins tells them what you report.`,
+    task.series
+      ? `hopkins started this conversation to do something the user asked for${asked}: this is ${runName(task.series.at, cfg, now)} of a task that repeats${seriesWords ? ` (${seriesWords})` : ""}. hopkins starts every run of it by itself: never schedule runs of it. They are not watching it. When you stop, hopkins tells them what you report.`
+      : `hopkins started this conversation to do something the user asked for${asked} on ${formatDay(localDateOf(task.createdAt, cfg.tz))}, for ${formatWhen(task.dueAt, cfg.tz, now, cfg.clock)}. They are not watching it. When you stop, hopkins tells them what you report.`,
     ``,
     `The task, in their words: ${quote(task.text)}`,
     ``,
@@ -223,7 +231,7 @@ export function resumeSection(earlier: { when: string; outcome: string; transcri
 }
 
 /** How a task went, for the hopkins conversation to tell the user. The report is the task agent's, so it is quoted. */
-export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Config): string {
+export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Config, series?: { words: string; nextAt: number | null } | null): string {
   const queued = delivery.task?.state ?? task.state;
   // Stopped without its closing report: it asked nothing, so it is told (and shown) as a stop, not a question.
   const state = queued === "needs-you" && task.unreported ? "stopped" : queued;
@@ -234,7 +242,8 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
   const lateLine = task.lateFrom ? ` It ran late: hopkins was offline at ${when}; mention that in a few words.` : "";
   // Where the run is: a link in a message cannot open a conversation in Paseo (the app opens only
   // web pages and files from one), so the message names the run the way Paseo shows and finds it.
-  const findRun = `which is listed in hopkins under Runs, and is named ${quote(runTitle(task.text))} in Paseo, whose search finds it by those words`;
+  const tabName = task.series ? `${runTitle(task.text, 60)} · ${timeLabel(task.series.at, task.tz, cfg.clock)}` : runTitle(task.text);
+  const findRun = `which is listed in hopkins under Runs, and is named ${quote(tabName)} in Paseo, whose search finds it by those words`;
   const ask: Record<string, string> = {
     scheduled:
       retryAt !== undefined
@@ -264,15 +273,20 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
     state === "needs-you" && task.agentId && !task.hold
       ? [`(For later: if they answer this in this conversation, in any words, pass their words on unchanged with hopkins_task, action "answer", id "${task.id}", asked "${askedIdOf(task.report)}", then confirm in one line from its result.)`]
       : [];
+  // One run of a recurring task: which run it was, and when the next comes, so the message can say both briefly.
+  const seriesLine = series && task.series ? ` (${runName(task.series.at, cfg, now)} of a task that repeats ${series.words}${series.nextAt ? `; next run ${formatWhen(series.nextAt, cfg.tz, now, cfg.clock)}` : ""})` : ` (set for ${when})`;
+  const seriesAsk = series
+    ? ` It is one run of a recurring task: open with its name in two to five words and the run's time ("Lyric auth refresh, 4pm run: …").${state === "failed" && series.nextAt ? " Say when the next run is." : ""}`
+    : "";
   return [
     `<hopkins:task id="${delivery.id}" task="${task.id}" status="${state}">`,
-    `1. ${quote(task.text)} (set for ${when})`,
+    `1. ${quote(task.text)}${seriesLine}`,
     ...(task.report ? [`Its report: ${quote(task.report.slice(0, 1_200))}`] : []),
     ...(task.error && !task.report ? [`What went wrong: ${quote(task.error.slice(0, 300))}`] : []),
     ...(retryAt !== undefined && task.retry ? [`hopkins's reason to try again: ${quote(task.retry.reason)}`] : []),
     `</hopkins:task>`,
     // The push shows only the opening words, so they have to say which task this is.
-    `${ask[state] ?? ask.done} Open with the task in two to five words and a colon, so the notification alone says which task it is and how it went ("Goa web check-in: done, seat 14A."). No other preamble. Only the message.`,
+    `${ask[state] ?? ask.done} Open with the task in two to five words and a colon, so the notification alone says which task it is and how it went ("Goa web check-in: done, seat 14A.").${seriesAsk} No other preamble. Only the message.`,
     ...relay,
   ].join("\n");
 }

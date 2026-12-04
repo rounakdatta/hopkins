@@ -175,6 +175,7 @@ function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => v
         </Text>
         {open ? <Icon name="ChevronRight" size={16} color={colors.foregroundMuted} /> : null}
       </Pressable>
+      {run.series ? <SeriesRuns run={run} colors={colors} open={open} /> : null}
       {open && run.tries?.length ? (
         // Earlier tries close with the last one; each still opens from here (beside the row's own
         // button, not inside it, so a screen reader reaches each).
@@ -187,6 +188,42 @@ function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => v
           ))}
         </View>
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * A recurring task is one entry in Runs: under it, the repeat and how many runs it has had, and its
+ * other runs folded away (newest first), each one tap from its conversation.
+ */
+function SeriesRuns(props: { run: Run; colors: Colors; open: ((agentId: string) => void) | null }) {
+  const { run, colors, open } = props;
+  const [shown, setShown] = useState(false);
+  const earlier = run.earlier ?? [];
+  return (
+    <View style={{ gap: space.s, paddingHorizontal: space.l, paddingBottom: space.m, marginTop: -space.s }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <Icon name="Repeat" size={12} color={colors.accent} />
+        <Text style={[type.small, { color: colors.foregroundMuted }]}>
+          {run.series!.repeat} · {run.series!.runs === 1 ? "1 run" : `${run.series!.runs} runs`}
+        </Text>
+        {earlier.length ? (
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: shown }} accessibilityLabel={`${shown ? "Hide" : "Show"} the ${earlier.length} earlier runs of ${run.title}`} onPress={() => setShown(!shown)} hitSlop={8} style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+            <Text style={[type.small, { color: colors.accent }]}>{shown ? "Hide earlier runs" : `${earlier.length} earlier`}</Text>
+            <Icon name={shown ? "ChevronUp" : "ChevronDown"} size={12} color={colors.accent} />
+          </Pressable>
+        ) : null}
+      </View>
+      {shown
+        ? earlier.map((e) => (
+            <Pressable key={e.id} accessibilityRole="link" disabled={!open} accessibilityLabel={`${run.title}, the run from ${e.when}: ${STATE_WORDS[e.state]}. ${open ? "Open it" : ""}`.trim()} onPress={() => open?.(e.agentId)} hitSlop={4}>
+              <Text style={[type.small, { color: colors.foregroundMuted }]} numberOfLines={2}>
+                <Text style={[tabular, { color: open ? colors.accent : colors.foregroundMuted }]}>{e.when.replace(/^today /, "")}</Text>
+                {` · ${STATE_WORDS[e.state]}${e.report && e.state !== "running" ? `: ${e.report}` : ""}`}
+              </Text>
+            </Pressable>
+          ))
+        : null}
     </View>
   );
 }
