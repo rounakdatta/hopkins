@@ -65,6 +65,15 @@ describe("the Lyric refresh as one recurring task, on a fast clock", () => {
     expect(sim.maxAliveSameTask).toBe(1);
   }, 120_000);
 
+  it("quiet when healthy, after a stall was told: the healthy end is told too", async () => {
+    const hang: Step[] = [{ hang: 70 * MIN }, { report: "done", text: "Lyric auth: all healthy" }];
+    const { sim } = lyricSim([hang], { quiet: "Lyric auth: all healthy" });
+    await sim.run(3 * HOUR + 80 * MIN); // 4pm run hangs 70 min (stalled at 60, told), then healthy
+    expect(sim.notes.some((n) => n.includes("no sign of progress"))).toBe(true);
+    expect(sim.told.map((t) => t.state)).toEqual(["done"]);
+    expect(sim.quieted).toHaveLength(0);
+  }, 120_000);
+
   it("quiet when healthy, after a retry was told: the outcome is told too", async () => {
     const soon: Step[] = [{ work: 2 * MIN }, { say: 'x\n<hopkins-report status="failed" retry="in 20m">\nLyric auth: the SSO page was down.\n</hopkins-report>' }];
     const { sim } = lyricSim([soon, healthy], { quiet: "Lyric auth: all healthy" });

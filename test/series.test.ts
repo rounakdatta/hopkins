@@ -660,3 +660,43 @@ describe("review fixes", () => {
     expect(store.series().map((x) => x.id)).toEqual([good.id]);
   });
 });
+
+describe("review round 2", () => {
+  it("a run made but never started, dropped past the grace, is told once, and the next skip in that outage is not", () => {
+    const told: string[] = [];
+    const w = world();
+    const book = new SeriesBook(w.env.store, w.tasks, w.env.reminders, w.env.clock, w.env.config, silentLogger, idFactory(), (text) => void told.push(text));
+    const r = book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
+    if (!r.ok) throw new Error(r.error);
+    w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
+    book.tick(w.env.clock.now()); // the 4pm run is made; hopkins goes down before it starts
+    w.env.clock.set(new Date(ist("2026-12-04T23:00")).toISOString());
+    book.tick(w.env.clock.now());
+    expect(book.get(r.series.id)!.skips.map((k) => fmt(k.at))).toEqual(["2026-12-04 16:00", "2026-12-04 21:00"]);
+    expect(told).toEqual([`"Lyric accounts auth refresh": skipped the 4pm run: hopkins was offline then. Next run 9pm.`]);
+    // The next run made starts a new streak.
+    w.env.clock.set(new Date(ist("2026-12-05T01:00")).toISOString());
+    book.tick(w.env.clock.now());
+    const one = w.runs(r.series.id).find((t) => t.series!.at === ist("2026-12-05T01:00"))!;
+    w.settle(one, { state: "running", agentId: "a1", startedAt: ist("2026-12-05T01:00") });
+    w.env.clock.set(new Date(ist("2026-12-05T06:00")).toISOString());
+    book.tick(w.env.clock.now());
+    expect(told).toHaveLength(2);
+    expect(told[1]).toContain("skipped the 6am run: the previous run was still going");
+  });
+
+  it("an older hopkins's one-off between tries, or blocked on a prerequisite, is taken back too", () => {
+    const w = world();
+    const s = w.lyric();
+    const b = JSON.parse(fs.readFileSync(path.join(w.env.dir, "state.json"), "utf8")).tasks.find((t: Task) => t.dormant);
+    const base = { ...b, dormant: undefined, text: "Lyric accounts auth refresh (backstop)" };
+    w.env.store.putTask({ ...base, id: "t_retry", state: "scheduled", attempts: 1, agentId: null, retry: { n: 2, of: 3, why: "x", reason: "y" }, dueAt: ist("2026-12-04T17:00") });
+    w.env.store.putTask({ ...base, id: "t_prereq", state: "needs-you", attempts: 0, agentId: null, hold: { kind: "prereq", since: 0, missing: ["gpg"] }, dueAt: ist("2026-12-04T21:00") });
+    w.env.store.putTask({ ...base, id: "t_working", state: "running", attempts: 1, agentId: "a", dueAt: ist("2026-12-04T13:00") });
+    w.tick();
+    expect(w.env.store.getTask("t_retry")!.state).toBe("cancelled");
+    expect(w.env.store.getTask("t_prereq")!.state).toBe("cancelled");
+    expect(w.env.store.getTask("t_working")!.state).toBe("running");
+    expect(s.id).toBeTruthy();
+  });
+});

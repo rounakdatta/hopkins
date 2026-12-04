@@ -2088,6 +2088,8 @@ export class TaskRunner {
     // A run's marks only ever get set (hopkins's last message, the user's, its tab closed or kept): a
     // copy read before one was set must not undo it.
     if (before?.runs && task.runs) task = { ...task, runs: withRunMarks(task.runs, before.runs) };
+    // Nor that it was talked about (a notice told while this copy was out).
+    if (before?.told !== undefined && (task.told ?? 0) < before.told) task = { ...task, told: before.told };
     // Only an open stretch adds time: a re-read that sets a waiting task "running" for a moment, to
     // record how its turn ended, opens none (and must not count the hours it waited).
     const ends = before?.stretchAt !== undefined && task.state !== "running";
