@@ -114,7 +114,11 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     log,
   );
   // Recurring tasks: each time one is due, an ordinary task of that time is made (the runner starts it).
-  const book = new SeriesBook(store, tasks, reminders, clock, getConfig, log);
+  const book = new SeriesBook(store, tasks, reminders, clock, getConfig, log, undefined, (text, now) => {
+    // A time it skipped is news that can wait out quiet hours (a run that needs them is told on its own).
+    queue.enqueueNote(text, now, { canWait: true });
+    changed();
+  });
   runner.series = book;
   // A done task's runs close their tabs (archived: nothing is lost) once its report has reached the user.
   const closer = new TabCloser(store, () => (link.connected ? taskPort : null), clock, getConfig, log, (agentId) => runner.wasAtWork(agentId));

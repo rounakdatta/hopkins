@@ -254,6 +254,7 @@ export function TaskHandFace(props: { task: TaskItem; colors: Colors; openAgent:
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
         <Text style={[type.title, { color: colors.foreground, fontWeight: "500" }]}>{task.text}</Text>
+        {task.series ? <Mark colors={colors} icon="Repeat" tint={colors.accent} text={`the ${task.series.time} run of a recurring task`} /> : null}
         <Text style={[type.meta, { color: colors.statusWarning, fontWeight: "600" }]}>{taskStatus(task)}</Text>
         {step ? <Text style={[type.meta, { color: colors.foreground }]}>{clip(step, 320)}</Text> : null}
         {said ? <Text style={[type.meta, { color: colors.foreground }]}>{clip(said, 280)}</Text> : null}
@@ -711,6 +712,11 @@ export function TaskDetails(props: { task: TaskItem; colors: Colors; openAgent: 
     <>
       <DetailHead colors={colors} kicker={taskStatus(task)} title={task.text} tint={urgent || stalled ? colors.statusWarning : undefined} />
       <View style={{ gap: 10 }}>
+        {task.series ? (
+          <Fact colors={colors} icon="Repeat" tint={colors.accent}>
+            <Text style={factText(colors)}>The {task.series.time} run of a recurring task: its row under Coming up has the rest.</Text>
+          </Fact>
+        ) : null}
         {waitingSchedule ? (
           <Fact colors={colors} icon="Sparkles" tint={colors.accent}>
             <Text style={factText(colors)}>{task.time ? `At ${task.time}` : "Then"} an agent starts on it, and hopkins tells you how it went.</Text>
@@ -789,7 +795,7 @@ export function SeriesDetails(props: { series: SeriesItem; colors: Colors; openA
         <Fact colors={colors} icon="Repeat" tint={colors.accent}>
           <Text style={factText(colors)}>
             {series.repeat.charAt(0).toUpperCase() + series.repeat.slice(1)}
-            {series.times ? `, at ${series.times}` : ""}. hopkins starts an agent each time and tells you how it went.
+            {series.times ? `, at ${series.times}` : ""}. hopkins starts an agent each time and tells you how it went{series.quiet ? ", unless it was healthy" : ""}.
           </Text>
         </Fact>
         {series.upcoming && series.state === "active" ? (

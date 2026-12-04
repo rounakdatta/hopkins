@@ -10,7 +10,7 @@ export { fewWords };
 import { dayLabel, formatWhen, parseLocalIso, timeLabel } from "../shared/time";
 import type { Config } from "./config";
 import type { Store } from "./store";
-import { isOpen } from "./tasks";
+import { flightOf } from "./series";
 
 export function wordsOf(s: Series, cfg: Config): RepeatWords {
   const anchor = parseLocalIso(s.anchor);
@@ -77,7 +77,8 @@ export function controlsOfSeries(s: Series, runs: readonly Task[]): SeriesItem["
     pause: s.state === "active",
     resume: s.state === "paused",
     cancel: live,
-    runNow: live && !runs.some((t) => isOpen(t) && !(t.state === "needs-you" && !t.hold)),
+    // As SeriesBook.runNow: not while a run is still going (a pending retry gives way).
+    runNow: live && !runs.some((t) => flightOf(t) === "going"),
   };
 }
 
