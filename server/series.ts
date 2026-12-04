@@ -216,8 +216,10 @@ export class SeriesBook {
       const next = this.preview(same, 10, now);
       return { ok: true, series: same, duplicate: true, next, confirmation: `Already set: ${same.text}, ${this.words(same).full}${same.nextAt ? `, next ${this.when(same.nextAt, now)}` : ""}. Nothing was added.` };
     }
+    let sid = this.makeId("s");
+    for (let i = 0; this.store.getSeries(sid) && i < 1_000; i++) sid = this.makeId("s");
     const series: Series = {
-      id: this.makeId("s"),
+      id: sid,
       text: base.text,
       instructions: base.instructions,
       scope,
@@ -351,8 +353,11 @@ export class SeriesBook {
   /** The task for one time of the series: an ordinary task, linked to it. */
   private occurrence(s: Series, at: number, now: number): Task {
     const late = now - at > LATE_MS;
+    // An id no task has (a run's id must never stand for two runs, whatever made the ids).
+    let id = this.makeId("t");
+    for (let i = 0; this.store.getTask(id) && i < 1_000; i++) id = this.makeId("t");
     return {
-      id: this.makeId("t"),
+      id,
       text: s.text,
       instructions: s.instructions,
       scope: s.scope,
