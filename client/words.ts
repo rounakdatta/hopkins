@@ -90,7 +90,7 @@ export function headline(view: TodayView): { title: string; detail: string | nul
       reminders && tasks
         ? `${number(reminders + tasks)} things need you: ${counted(reminders, "reminder", "reminders")} and ${counted(tasks, "task", "tasks")}.`
         : reminders
-          ? `${counted(reminders, "reminder is", "reminders are")} waiting on you.`
+          ? `${counted(reminders, "reminder needs", "reminders need")} you.`
           : `${counted(tasks, "task needs", "tasks need")} you.`;
     return { title: sentenceCase(title), detail: next ? `Then: ${said(next)}.` : null };
   }

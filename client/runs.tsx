@@ -7,7 +7,7 @@ import { Pressable, Text, View } from "react-native";
 import { useSubscription } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { runsWatch } from "../shared/rpc";
-import { allAtWork, filterRuns, groupRuns, runAsks, runLine, runsHeadline, type Run, type RunsView } from "../shared/runs";
+import { allAtWork, filterRuns, groupRuns, runAsks, runLabel, runLine, runsHeadline, type Run, type RunsView } from "../shared/runs";
 import { Button, Card, Fold, Rows, Section, Spinner, type } from "./kit";
 import { space, tabular, type Colors } from "./theme";
 
@@ -29,7 +29,7 @@ export function RunsList(props: { colors: Colors; phone: boolean; switcher: Reac
         {props.switcher}
         <View style={{ paddingVertical: space.xl * 2, alignItems: "center" }}>
           {subscription.status === "error" ? (
-            <Text style={[type.meta, { color: colors.foregroundMuted, textAlign: "center" }]}>hopkins isn't answering right now. The runs are safe; they'll show here once it's back.</Text>
+            <Text style={[type.meta, { color: colors.foregroundMuted, textAlign: "center" }]}>hopkins isn't answering right now. It will catch up on its own; nothing is lost.</Text>
           ) : (
             <Spinner color={colors.foregroundMuted} large />
           )}
@@ -44,18 +44,22 @@ export function RunsList(props: { colors: Colors; phone: boolean; switcher: Reac
   const open = props.openAgent;
 
   return (
-    <View style={{ gap: phone ? space.l : space.xl, maxWidth: 820, width: "100%", alignSelf: "center" }}>
+    <View style={{ gap: phone ? space.l : space.xl, width: "100%" }}>
+      {/* The caption row spans the page, as on Day, Week and Month (the switcher stays put); the list keeps a reading width. */}
       <View style={{ gap: 6 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.s, flexWrap: "wrap" }}>
           <Text style={[type.meta, { color: colors.foregroundMuted, flex: 1 }]}>Each task's latest run, newest first</Text>
           {phone ? null : props.switcher}
         </View>
-        <Text accessibilityRole="header" style={[type.headline, { color: colors.foreground }]}>
-          {h.title}
-        </Text>
-        {h.detail ? <Text style={[type.title, { color: colors.foregroundMuted }]}>{h.detail}</Text> : null}
-        {view.metrics ? <Text style={[type.small, tabular, { color: colors.foregroundMuted, paddingTop: 2 }]}>{view.metrics}</Text> : null}
+        <View style={{ gap: 6, maxWidth: 820 }}>
+          <Text accessibilityRole="header" style={[type.headline, { color: colors.foreground }]}>
+            {h.title}
+          </Text>
+          {h.detail ? <Text style={[type.title, { color: colors.foregroundMuted }]}>{h.detail}</Text> : null}
+          {view.metrics ? <Text style={[type.small, tabular, { color: colors.foregroundMuted, paddingTop: 2 }]}>{view.metrics}</Text> : null}
+        </View>
       </View>
+      <View style={{ gap: phone ? space.l : space.xl, maxWidth: 820, width: "100%" }}>
 
       {view.runs.length >= FILTER_FROM ? <Filter colors={colors} query={query} onQuery={setQuery} /> : null}
 
@@ -71,7 +75,7 @@ export function RunsList(props: { colors: Colors; phone: boolean; switcher: Reac
           <Card colors={colors}>
             <Rows colors={colors}>
               {shown.needsYou.map((run) => (
-                <RunRow key={run.id} run={run} colors={colors} open={open} stamp={run.when} />
+                <RunRow key={run.id} run={run} colors={colors} open={open} />
               ))}
             </Rows>
           </Card>
@@ -83,7 +87,7 @@ export function RunsList(props: { colors: Colors; phone: boolean; switcher: Reac
           <Card colors={colors}>
             <Rows colors={colors}>
               {shown.working.map((run) => (
-                <RunRow key={run.id} run={run} colors={colors} open={open} stamp={run.when} />
+                <RunRow key={run.id} run={run} colors={colors} open={open} />
               ))}
             </Rows>
           </Card>
@@ -99,7 +103,7 @@ export function RunsList(props: { colors: Colors; phone: boolean; switcher: Reac
                 <Card colors={colors}>
                   <Rows colors={colors}>
                     {runs.map((run) => (
-                      <RunRow key={run.id} run={run} colors={colors} open={open} stamp={run.time} />
+                      <RunRow key={run.id} run={run} colors={colors} open={open} inDay />
                     ))}
                   </Rows>
                 </Card>
@@ -114,6 +118,7 @@ export function RunsList(props: { colors: Colors; phone: boolean; switcher: Reac
           {open ? "Each run is a conversation in Paseo too: History finds it by its task's name. A done run's tab closes by itself; tap it here to open it again." : "This app can't open a run from here; Paseo's History finds each one by its task's name."}
         </Text>
       ) : null}
+      </View>
     </View>
   );
 }
@@ -135,7 +140,27 @@ const STATE_WORDS: Record<Run["state"], string> = {
   scheduled: "waiting to start",
 };
 
-function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => void) | null; stamp: string }) {
+
+/** The meta line: an icon only for what needs a look (a question, a stall, didn't work), as on Today. */
+function RunMeta(props: { colors: Colors; run: Run; text: string; warning: boolean; lines: number }) {
+  const { colors, run } = props;
+  const icon = run.state === "failed" || props.warning ? "TriangleAlert" : run.state === "needs-you" ? "CircleAlert" : null;
+  const tint = props.warning ? colors.statusWarning : colors.foregroundMuted;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 5, minWidth: 0 }}>
+      {icon ? (
+        <View style={{ paddingTop: 3 }}>
+          <Icon name={icon} size={12} color={tint} />
+        </View>
+      ) : null}
+      <Text style={[type.meta, { color: tint, flexShrink: 1 }]} numberOfLines={props.lines}>
+        {props.text}
+      </Text>
+    </View>
+  );
+}
+
+function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => void) | null; inDay?: boolean }) {
   const { run, colors } = props;
   const [hover, setHover] = useState(false);
   const line = runLine(run);
@@ -160,19 +185,15 @@ function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => v
           backgroundColor: hover && open ? colors.surface2 : "transparent",
         }}
       >
-        <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flex: 1, gap: 4 }}>
+          <Text style={[type.small, tabular, { color: colors.foregroundMuted, fontWeight: "600", letterSpacing: 0.2 }]} numberOfLines={1}>
+            {props.inDay ? run.time : runLabel(run)}
+          </Text>
           <Text style={[type.title, { color: colors.foreground, fontWeight: asks ? "600" : "400" }]} numberOfLines={2}>
             {run.title}
           </Text>
-          {line.text ? (
-            <Text style={[type.meta, { color: line.tone === "warning" ? colors.statusWarning : colors.foregroundMuted }]} numberOfLines={asks ? 3 : 2}>
-              {line.text}
-            </Text>
-          ) : null}
+          {line.text ? <RunMeta colors={colors} run={run} text={line.text} warning={line.tone === "warning"} lines={asks ? 3 : 2} /> : null}
         </View>
-        <Text style={[type.small, tabular, { color: colors.foregroundMuted }]} numberOfLines={1}>
-          {run.state === "running" ? `since ${props.stamp.replace(/^today /, "")}` : props.stamp.replace(/^today /, "")}
-        </Text>
         {open ? <Icon name="ChevronRight" size={16} color={colors.foregroundMuted} /> : null}
       </Pressable>
       {run.series ? <SeriesRuns run={run} colors={colors} open={open} /> : null}

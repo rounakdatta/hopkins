@@ -230,7 +230,7 @@ export function parseWhen(input: string, ctx: WhenContext): WhenResult {
     const local = parseLocalIso(raw);
     if (!local) return { ok: false, reason: `"${raw}" is not a valid date` };
     if (!/[T ]\d{2}:\d{2}/.test(raw)) {
-      return ok(at(local, ctx.morning), ctx, `no time was given, so I used ${formatClock(ctx.morning.hour, ctx.morning.minute, ctx.clock)}`);
+      return ok(at(local, ctx.morning), ctx, `no time was given, so it is set for ${formatClock(ctx.morning.hour, ctx.morning.minute, ctx.clock)}`);
     }
     return ok(local, ctx);
   }
@@ -286,7 +286,7 @@ export function parseWhen(input: string, ctx: WhenContext): WhenResult {
     if (!day) return { ok: false, reason: `could not read "${raw}"` };
     // A day with no time: morning, said out loud in the confirmation.
     let local = at(day, ctx.morning);
-    let note = `no time was given, so I used ${formatClock(ctx.morning.hour, ctx.morning.minute, ctx.clock)}`;
+    let note = `no time was given, so it is set for ${formatClock(ctx.morning.hour, ctx.morning.minute, ctx.clock)}`;
     if (zonedToInstant(local, ctx.tz) <= ctx.now) {
       if (day.year === today.year && day.month === today.month && day.day === today.day) {
         return vague(`'${raw}' needs a time`, [roundUp(ctx.now + HOUR, ctx), at(today, ctx.evening), at(addDays(today, 1), ctx.morning)], ctx);

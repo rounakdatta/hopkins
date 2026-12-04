@@ -736,8 +736,22 @@ export const SeriesItemSchema = z.object({
 });
 export type SeriesItem = z.infer<typeof SeriesItemSchema>;
 
+export const NoticedItemSchema = z.object({
+  id: z.string(),
+  text: z.string(),
+  when: z.string().nullable(),
+  whenLabel: z.string().nullable(),
+  why: z.string(),
+  origin: z.enum(["noticed", "history"]),
+  source: z.string().nullable(),
+  scope: ScopeSchema,
+});
+export type NoticedItem = z.infer<typeof NoticedItemSchema>;
+
 export const TodayViewSchema = z.object({
   generatedAt: z.number(),
+  /** The store's revision: changes with every saved change, so Day, Week and Month know to look again. */
+  rev: z.number().optional(),
   tz: z.string(),
   /** Today as people say it, in the user's zone ("Tuesday 17 November"). */
   dateLabel: z.string().optional(),
@@ -757,19 +771,15 @@ export const TodayViewSchema = z.object({
     problems: z.array(z.string()),
   }),
   counts: z.object({ waiting: z.number(), today: z.number() }),
-  /** Things noticed in conversations or history, waiting for Keep / Done / Drop. */
-  noticed: z.array(
-    z.object({
-      id: z.string(),
-      text: z.string(),
-      when: z.string().nullable(),
-      whenLabel: z.string().nullable(),
-      why: z.string(),
-      origin: z.enum(["noticed", "history"]),
-      source: z.string().nullable(),
-      scope: ScopeSchema,
-    }),
-  ),
+  /**
+   * Things noticed in conversations or history, waiting for Keep / Done / Drop: the first few, for
+   * the deck on Today (the review asks for all of them: hopkins.noticed).
+   */
+  noticed: z.array(NoticedItemSchema),
+  /** How many are waiting in all. */
+  noticedCount: z.number().optional(),
+  /** Moves whenever the noticed list may have changed: the app's key for its copy of the whole list. */
+  noticedKey: z.string().optional(),
   noticing: z.object({ available: z.boolean(), backfill: BackfillStateSchema }),
   /** Daily recap times ("08:30"), or null when off. */
   recaps: z.object({ morning: z.string().nullable(), evening: z.string().nullable() }),

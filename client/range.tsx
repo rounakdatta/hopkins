@@ -3,7 +3,7 @@
 // Each thing is one small card in a pile, so a pile's height is its count; the number beside it
 // is exact. A day with nothing shows nothing. Tapping a day picks its pile up.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
@@ -27,11 +27,37 @@ export function rangeOf(scale: "week" | "month", anchor: string): { from: string
   return { from: grid.from, days: grid.days };
 }
 
-/** Fetches a range's counts and follows the live view: every change on the desk re-reads them. */
+/**
+ * While `failed`, a number that moves now and then (5 s, 10 s, 20 s, then every 40 s): a fetch keyed on
+ * it tries again. A success starts the waits over.
+ */
+function useRetry(failed: boolean): number {
+  const [tick, setTick] = useState(0);
+  const tries = useRef(0);
+  useEffect(() => {
+    if (!failed) {
+      tries.current = 0;
+      return;
+    }
+    const timer = setTimeout(() => {
+      tries.current += 1;
+      setTick((x) => x + 1);
+    }, Math.min(40_000, 5_000 * 2 ** Math.min(tries.current, 3)));
+    return () => clearTimeout(timer);
+  }, [failed, tick]);
+  return tick;
+}
+
+/**
+ * Fetches a range's counts and follows the live view: every change on the desk re-reads them. A
+ * failed read is tried again by itself, a little later each time (views now come only on a change,
+ * so a quiet desk would otherwise leave the problem up for hours).
+ */
 function useDays(from: string, days: number, version: number) {
   const fetchDays = useRpc(daysRpc);
   const [data, setData] = useState<{ key: string; view: DaysView } | null>(null);
   const [failed, setFailed] = useState(false);
+  const retry = useRetry(failed);
   const key = `${from}+${days}`;
   useEffect(() => {
     let alive = true;
@@ -45,7 +71,7 @@ function useDays(from: string, days: number, version: number) {
     return () => {
       alive = false;
     };
-  }, [key, version]);
+  }, [key, version, retry]);
   // While a new range loads, the last one stays (never a flash of empty days).
   return { data: data?.view ?? null, current: data?.key === key, failed };
 }
@@ -93,9 +119,16 @@ export function RangeView(props: {
           <View style={{ flex: 1 }} />
           {props.switcher}
         </View>
-        <Text accessibilityLiveRegion="polite" style={[type.headline, { color: colors.foreground, minHeight: 28 }]}>
-          {headline || (failed ? "Couldn't load these days. They come back on their own." : " ")}
-        </Text>
+        {/* A problem is said in the meta style, never as the headline: the same words on every tab. */}
+        {!headline && failed ? (
+          <Text accessibilityLiveRegion="polite" style={[type.meta, { color: colors.foregroundMuted, minHeight: 28, paddingTop: 5 }]}>
+            hopkins isn't answering right now. It will catch up on its own; nothing is lost.
+          </Text>
+        ) : (
+          <Text accessibilityLiveRegion="polite" style={[type.headline, { color: colors.foreground, minHeight: 28 }]}>
+            {headline || " "}
+          </Text>
+        )}
         {shown && priceTag(rangeCost) ? (
           <Text style={[type.title, tabular, { color: colors.foregroundMuted }]} accessibilityLabel={`${priceTag(rangeCost)!.exact} in tokens ${scale === "week" ? "this week" : "this month"}`}>
             {priceTag(rangeCost)!.label} in tokens
@@ -221,7 +254,7 @@ function dayA11y(day: DayCount, today: string): string {
 function DayCost(props: { colors: Colors; usd: number }) {
   const tag = priceTag(props.usd);
   if (!tag) return null;
-  return <Text style={[type.small, tabular, { color: fade(props.colors.foregroundMuted, 0.85), fontSize: 11 }]}>{tag.label}</Text>;
+  return <Text style={[type.small, tabular, { color: fade(props.colors.foregroundMuted, 0.85) }]}>{tag.label}</Text>;
 }
 
 /** The day's mark: the number, ringed in the accent when it is today. */
@@ -241,8 +274,8 @@ function DayNumber(props: { colors: Colors; date: string; today: string; size: n
 function StartedMark(props: { colors: Colors; short?: boolean }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-      <Icon name="Flag" size={10} color={props.colors.accent} />
-      {props.short ? null : <Text style={[type.small, { color: props.colors.accent, fontSize: 11 }]}>started</Text>}
+      <Icon name="Sparkles" size={12} color={props.colors.accent} />
+      {props.short ? null : <Text style={[type.small, { color: props.colors.accent }]}>started</Text>}
     </View>
   );
 }
@@ -285,7 +318,7 @@ function WeekColumn(props: { day: DayCount; today: string; since: string | null;
       style={{
         flex: 1,
         minWidth: 0,
-        borderRadius: 14,
+        borderRadius: 12,
         borderWidth: 1,
         // Only today is outlined: seven boxed columns would be a grid, not a week.
         borderColor: when === "today" ? fade(colors.accent, 0.6) : "transparent",
@@ -329,7 +362,7 @@ function WeekColumn(props: { day: DayCount; today: string; since: string | null;
 function WeekRows(props: { days: DayCount[]; today: string; since: string | null; colors: Colors; reduced: boolean; onOpen: (date: string) => void }) {
   const { colors } = props;
   return (
-    <View style={{ borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+    <View style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
       {props.days.map((day, i) => (
         <View key={day.date}>
           {i > 0 ? <View style={{ height: 1, backgroundColor: colors.border, marginLeft: 60 }} /> : null}
@@ -448,7 +481,7 @@ function WideCell(props: { day: DayCount; anchor: string; today: string; since: 
         {when !== "future" && day.done + day.other > 0 ? <Pile colors={colors} done={day.done} other={day.other} coming={0} height={14} horizontal /> : null}
         {when !== "past" && day.coming > 0 ? <Pile colors={colors} done={0} other={0} coming={day.coming} height={14} horizontal /> : null}
         {words.length ? (
-          <Text style={[type.small, tabular, { color: colors.foregroundMuted, fontSize: 11, lineHeight: 14 }]}>{words.join(" · ")}</Text>
+          <Text style={[type.small, tabular, { color: colors.foregroundMuted }]}>{words.join(" · ")}</Text>
         ) : null}
         <DayCost colors={colors} usd={day.costUsd} />
       </View>
@@ -477,8 +510,8 @@ function PhoneCell(props: { day: DayCount; anchor: string; today: string; since:
     >
       <DayNumber colors={colors} date={day.date} today={today} size={24} muted={!inMonth} />
       {count > 0 ? (
-        <View style={{ minWidth: 20, height: 15, paddingHorizontal: 4, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: solid ? mix(colors.accent, colors.surface1, 0.05) : "transparent", borderWidth: solid ? 0 : 1, borderColor: fade(colors.foregroundMuted, 0.75) }}>
-          <Text style={[tabular, { fontSize: 10, lineHeight: 13, fontWeight: "700", color: solid ? colors.accentForeground : colors.foregroundMuted }]}>{count}</Text>
+        <View style={{ minWidth: 22, height: 17, paddingHorizontal: 4, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: solid ? mix(colors.accent, colors.surface1, 0.05) : "transparent", borderWidth: solid ? 0 : 1, borderColor: fade(colors.foregroundMuted, 0.75) }}>
+          <Text style={[tabular, { fontSize: 12, lineHeight: 15, fontWeight: "700", color: solid ? colors.accentForeground : colors.foregroundMuted }]}>{count}</Text>
         </View>
       ) : props.since === day.date ? (
         <StartedMark colors={colors} short />
@@ -495,16 +528,21 @@ export function DayPileDetails(props: { date: string; today: string; colors: Col
   const [pile, setPile] = useState<DayPile | null>(null);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const retry = useRetry(failed);
   useEffect(() => {
     // One flag per fetch: an older answer that arrives after a newer request is dropped.
     let alive = true;
     fetchDay({ date: props.date })
-      .then((p) => alive && setPile(p))
+      .then((p) => {
+        if (!alive) return;
+        setPile(p);
+        setFailed(false);
+      })
       .catch(() => alive && setFailed(true));
     return () => {
       alive = false;
     };
-  }, [props.date, props.version]);
+  }, [props.date, props.version, retry]);
   const label = pile?.label ?? spokenDate(props.date, props.today);
   if (!pile) {
     return (
@@ -512,7 +550,7 @@ export function DayPileDetails(props: { date: string; today: string; colors: Col
         <Text accessibilityRole="header" style={{ fontSize: 21, lineHeight: 28, fontWeight: "600", color: colors.foreground, paddingRight: 28 }}>
           {label}
         </Text>
-        {failed ? <Text style={[type.meta, { color: colors.foregroundMuted }]}>Couldn't load this day. Try again in a moment.</Text> : <Waiting colors={colors} />}
+        {failed ? <Text style={[type.meta, { color: colors.foregroundMuted }]}>hopkins isn't answering right now. It will catch up on its own; nothing is lost.</Text> : <Waiting colors={colors} />}
       </>
     );
   }
@@ -538,7 +576,7 @@ export function DayPileDetails(props: { date: string; today: string; colors: Col
               accessibilityState={{ expanded: open === entry.key }}
               accessibilityLabel={`${entry.text}. ${open === entry.key ? "Show less" : "Show the whole outcome"}`}
               onPress={() => setOpen(open === entry.key ? null : entry.key)}
-              style={{ borderRadius: 10, borderWidth: 1, borderColor: colors.border, padding: 10 }}
+              style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, padding: 12 }}
             >
               <BasketFace entry={entry} colors={colors} full={open === entry.key} />
             </Pressable>
@@ -549,7 +587,7 @@ export function DayPileDetails(props: { date: string; today: string; colors: Col
         <View style={{ gap: space.s }}>
           <Text style={[type.section, { color: colors.foregroundMuted }]}>{pile.relative === "today" ? "Still to come" : "Coming"}</Text>
           {pile.coming.map((card) => (
-            <View key={card.key} style={{ borderRadius: 10, borderWidth: 1, borderColor: colors.border, padding: 10 }}>
+            <View key={card.key} style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, padding: 12 }}>
               <PileFace card={card} colors={colors} />
             </View>
           ))}

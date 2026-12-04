@@ -99,7 +99,7 @@ describe("6. a reminder that is due but not delivered yet", () => {
     expect(view.waiting.map((i) => [i.text, i.wasDue])).toEqual([["call the bank", "9am"]]);
     expect(upcoming(view)).toHaveLength(0);
     expect(needsYou(view)).toBe(1);
-    expect(headline(view).title).toBe("A reminder is waiting on you.");
+    expect(headline(view).title).toBe("A reminder needs you.");
   });
 
   it("a running task is said, not 'All clear'", () => {

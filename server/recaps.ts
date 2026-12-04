@@ -28,7 +28,7 @@ export interface RecapData {
   workedOn: string[];
   /** Tasks, as the Today screen has them: waiting on them, under way, and still to come today (and tomorrow, in the evening). */
   tasks: { needYou: Task[]; running: Task[]; today: Task[]; tomorrow: Task[]; paused?: Task[] };
-  /** Recurring tasks, each once with its times still to come today (and tomorrow's, in the evening): "Lyric accounts auth refresh: 4pm, 9pm". */
+  /** Recurring tasks, each once with its times still to come today (and tomorrow's, in the evening): "cloud accounts auth refresh: 4pm, 9pm". */
   series?: { today: SeriesTimes[]; tomorrow: SeriesTimes[] };
 }
 

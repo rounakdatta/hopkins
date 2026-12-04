@@ -21,15 +21,15 @@ const SLOTS = ["01:00", "06:00", "11:00", "16:00", "21:00"];
 const ist = (iso: string) => zonedToInstant(parseLocalIso(iso)!, IST);
 const fmt = (t: number) => new Date(t + 5.5 * 3_600_000).toISOString().slice(0, 16).replace("T", " ");
 
-const LYRIC_BRIEF = "Lyric accounts authentication refresh (scheduled run). Use the skill; refresh only what expired. Rules 1-5 and 7 verbatim.";
+const AUTH_BRIEF = "cloud accounts authentication refresh (scheduled run). Use the skill; refresh only what expired. Rules 1-5 and 7 verbatim.";
 
 function world(startIso = "2026-12-04T13:00", cfg = {}) {
   const env = setup(new Date(ist(startIso)).toISOString(), { personalFolder: fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "hk-series-")), ...cfg });
   const tasks = new Tasks(env.store, env.reminders, env.clock, env.config);
   const book = new SeriesBook(env.store, tasks, env.reminders, env.clock, env.config, silentLogger, idFactory());
   const source = { via: "thread" as const, agentId: "thread", agentTitle: "hopkins", at: env.clock.now() };
-  const lyric = (extra: Record<string, unknown> = {}) => {
-    const r = book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: "daily", at: SLOTS, ...extra }, source, "personal");
+  const auth = (extra: Record<string, unknown> = {}) => {
+    const r = book.create({ text: "cloud accounts auth refresh", instructions: AUTH_BRIEF, repeat: "daily", at: SLOTS, ...extra }, source, "personal");
     if (!r.ok) throw new Error(r.error);
     return r.series;
   };
@@ -44,11 +44,11 @@ function world(startIso = "2026-12-04T13:00", cfg = {}) {
     while (env.clock.now() < end) tick(Math.min(15_000, end - env.clock.now()));
   };
   const settle = (t: Task, patch: Partial<Task>) => env.store.putTask({ ...t, ...patch, updatedAt: env.clock.now() });
-  return { env, tasks, book, source, lyric, runs, tick, pass, settle };
+  return { env, tasks, book, source, auth, runs, tick, pass, settle };
 }
 
 describe("when a recurring task is due", () => {
-  it("several times a day: the Lyric slots, in IST, and the next ten match the one-off schedule", () => {
+  it("several times a day: the auth slots, in IST, and the next ten match the one-off schedule", () => {
     const anchor = parseLocalIso("2026-12-04T13:00")!;
     const rule: TaskRepeat = { every: "day", at: SLOTS };
     const ten = upcomingTimes(anchor, rule, ist("2026-12-04T13:00"), IST, 10).map(fmt);
@@ -154,13 +154,13 @@ describe("the repeat in plain words", () => {
 describe("a series' runs", () => {
   it("one run per slot, each an ordinary task linked to its series, never two for one time", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     expect(fmt(s.nextAt!)).toBe("2026-12-04 16:00");
     w.pass(3 * 3_600_000 - 15_000); // 15:59:45
     expect(w.runs(s.id)).toHaveLength(0);
     w.tick(); // 16:00
     const [run] = w.runs(s.id);
-    expect(run).toMatchObject({ state: "scheduled", text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, series: { id: s.id, at: ist("2026-12-04T16:00") } });
+    expect(run).toMatchObject({ state: "scheduled", text: "cloud accounts auth refresh", instructions: AUTH_BRIEF, series: { id: s.id, at: ist("2026-12-04T16:00") } });
     expect(run!.dueAt).toBe(ist("2026-12-04T16:00"));
     expect(run!.lateFrom).toBeUndefined();
     // Ticking on does not make a second one for the same time.
@@ -171,13 +171,13 @@ describe("a series' runs", () => {
 
   it("a time missed while offline runs late inside the grace, and is skipped with a note outside it", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     // hopkins is down from 15:50 to 16:40 (inside 90 minutes): the 4pm run starts late, once.
     w.env.clock.set(new Date(ist("2026-12-04T16:40")).toISOString());
     w.book.tick(w.env.clock.now());
     const [late] = w.runs(s.id);
     expect(late).toMatchObject({ lateFrom: ist("2026-12-04T16:00"), dueAt: ist("2026-12-04T16:40") });
-    w.settle(late!, { state: "done", report: "Lyric auth: all healthy", finishedAt: w.env.clock.now() });
+    w.settle(late!, { state: "done", report: "cloud auth: all healthy", finishedAt: w.env.clock.now() });
     // Down from 20:50 to 23:00 (past 90 minutes after 9pm): skipped, with why; nothing runs late.
     w.env.clock.set(new Date(ist("2026-12-04T23:00")).toISOString());
     w.book.tick(w.env.clock.now());
@@ -189,7 +189,7 @@ describe("a series' runs", () => {
 
   it("a long outage is one note, and only the latest time (if recent) runs", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     w.env.clock.set(new Date(ist("2026-12-05T11:20")).toISOString()); // missed 4pm, 9pm, 1am, 6am; 11am is 20 min ago
     w.book.tick(w.env.clock.now());
     expect(w.runs(s.id)).toHaveLength(1);
@@ -199,7 +199,7 @@ describe("a series' runs", () => {
 
   it("single flight: a run still going holds the next time back, visibly", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
     w.book.tick(w.env.clock.now());
     const [first] = w.runs(s.id);
@@ -220,7 +220,7 @@ describe("a series' runs", () => {
     expect(flightOf({ state: "scheduled", retry: { n: 2, of: 3, why: "x", reason: "y" }, agentId: null } as Task)).toBe("retry");
     expect(flightOf({ state: "scheduled", hold: { kind: "resume", since: 0, agentId: "a" }, agentId: null } as Task)).toBe("going");
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
     w.book.tick(w.env.clock.now());
     const [first] = w.runs(s.id);
@@ -259,13 +259,13 @@ describe("a series' runs", () => {
 
   it("pause holds it (the times in between are not run later); resume picks the next time", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     expect(w.book.pause(s.id).ok).toBe(true);
     w.env.clock.set(new Date(ist("2026-12-05T02:00")).toISOString());
     w.book.tick(w.env.clock.now());
     expect(w.runs(s.id)).toHaveLength(0);
     const r = w.book.resume(s.id);
-    expect(r.ok && r.message).toBe("Resumed: Lyric accounts auth refresh. Next run 6am.");
+    expect(r.ok && r.message).toBe("Resumed: cloud accounts auth refresh. Next run 6am.");
     w.env.clock.set(new Date(ist("2026-12-05T06:00")).toISOString());
     w.book.tick(w.env.clock.now());
     expect(w.runs(s.id).map((t) => fmt(t.series!.at))).toEqual(["2026-12-05 06:00"]);
@@ -273,13 +273,13 @@ describe("a series' runs", () => {
 
   it("cancel stops what is to come and never touches a run at work or past runs", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
     w.book.tick(w.env.clock.now());
     const [first] = w.runs(s.id);
     w.settle(first!, { state: "running", agentId: "a1", startedAt: w.env.clock.now() });
     const r = w.book.cancel(s.id);
-    expect(r.ok && r.message).toBe("Stopped repeating: Lyric accounts auth refresh. Its runs so far are kept; the one at work finishes as usual.");
+    expect(r.ok && r.message).toBe("Stopped repeating: cloud accounts auth refresh. Its runs so far are kept; the one at work finishes as usual.");
     expect(w.env.store.getTask(first!.id)!.state).toBe("running");
     w.env.clock.set(new Date(ist("2026-12-05T16:00")).toISOString());
     w.book.tick(w.env.clock.now());
@@ -289,7 +289,7 @@ describe("a series' runs", () => {
 
   it("a run made but never started (hopkins went down at once) is skipped past the grace, not run hours late", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
     w.book.tick(w.env.clock.now());
     expect(w.runs(s.id)).toHaveLength(1);
@@ -301,7 +301,7 @@ describe("a series' runs", () => {
 
   it("restart-safe: a new process reading the file makes no second run for a time already handled", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     w.env.clock.set(new Date(ist("2026-12-04T16:00:10")).toISOString());
     w.book.tick(w.env.clock.now());
     const store = new Store(w.env.dir, silentLogger);
@@ -317,8 +317,8 @@ describe("a series' runs", () => {
 
   it("the same series asked for twice is one series (migration is idempotent)", () => {
     const w = world();
-    const a = w.lyric();
-    const b = w.book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: { at: [...SLOTS].reverse(), every: "day" } }, w.source, "personal");
+    const a = w.auth();
+    const b = w.book.create({ text: "cloud accounts auth refresh", instructions: AUTH_BRIEF, repeat: { at: [...SLOTS].reverse(), every: "day" } }, w.source, "personal");
     expect(b.ok && b.duplicate).toBe(true);
     expect(b.ok && b.series.id).toBe(a.id);
     expect(w.env.store.series()).toHaveLength(1);
@@ -337,7 +337,7 @@ describe("a series' runs", () => {
 describe("the store keeps series safely", () => {
   it("loads a file from before series, keeps a later release's fields, and sets aside one it cannot read", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     const file = path.join(w.env.dir, "state.json");
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     raw.series[0].laterField = { keep: "me" };
@@ -362,35 +362,35 @@ describe("the store keeps series safely", () => {
 
 describe("quiet when healthy", () => {
   it("a prefix (any case) or a /regex/; only done reports, never a question", () => {
-    expect(quietMatch("Lyric auth: all healthy", "Lyric auth: all healthy.\n- 3 slots ahead")).toBe(true);
-    expect(quietMatch("lyric auth: ALL healthy", "Lyric auth: all healthy")).toBe(true);
-    expect(quietMatch("Lyric auth: all healthy", "Lyric auth: AWS refreshed")).toBe(false);
-    expect(quietMatch("/^Lyric auth: all healthy\\.?$/", "Lyric auth: all healthy\nslots missed: 2")).toBe(false);
+    expect(quietMatch("cloud auth: all healthy", "cloud auth: all healthy.\n- 3 slots ahead")).toBe(true);
+    expect(quietMatch("cloud auth: ALL healthy", "cloud auth: all healthy")).toBe(true);
+    expect(quietMatch("cloud auth: all healthy", "cloud auth: AWS refreshed")).toBe(false);
+    expect(quietMatch("/^cloud auth: all healthy\\.?$/", "cloud auth: all healthy\nslots missed: 2")).toBe(false);
     expect(quietMatch("/[/", "anything")).toBe(false);
     const w = world();
-    const s = w.lyric({ quiet: "Lyric auth: all healthy" });
+    const s = w.auth({ quiet: "cloud auth: all healthy" });
     const run = (patch: Partial<Task>) => ({ id: "t_x", series: { id: s.id, at: 0 }, ...patch }) as Task;
-    expect(w.book.isQuiet(run({ state: "done", report: "Lyric auth: all healthy" }))).toBe(true);
-    expect(w.book.isQuiet(run({ state: "needs-you", report: "Lyric auth: all healthy? which code" }))).toBe(false);
-    expect(w.book.isQuiet(run({ state: "failed", report: "Lyric auth: all healthy" }))).toBe(false);
-    expect(w.book.isQuiet(run({ state: "done", report: "Lyric auth: AWS refreshed" }))).toBe(false);
+    expect(w.book.isQuiet(run({ state: "done", report: "cloud auth: all healthy" }))).toBe(true);
+    expect(w.book.isQuiet(run({ state: "needs-you", report: "cloud auth: all healthy? which code" }))).toBe(false);
+    expect(w.book.isQuiet(run({ state: "failed", report: "cloud auth: all healthy" }))).toBe(false);
+    expect(w.book.isQuiet(run({ state: "done", report: "cloud auth: AWS refreshed" }))).toBe(false);
     // Off unless asked for.
     const off = w.book.create({ text: "other", instructions: "A harmless brief of enough length.", repeat: "daily", at: ["09:00"] }, w.source, "personal");
-    expect(off.ok && w.book.isQuiet({ id: "t_y", state: "done", report: "Lyric auth: all healthy", series: { id: off.series.id, at: 0 } } as Task)).toBe(false);
+    expect(off.ok && w.book.isQuiet({ id: "t_y", state: "done", report: "cloud auth: all healthy", series: { id: off.series.id, at: 0 } } as Task)).toBe(false);
   });
 });
 
 describe("the views speak of a series once", () => {
   function day() {
     const w = world("2026-12-04T10:30");
-    const s = w.lyric();
+    const s = w.auth();
     // Today: 11am done (all healthy), 4pm due later; the payslip series on the 3rd.
-    const p = w.book.create({ text: "monthly payslip: file this month's payslip from the lyric mailbox into Nextcloud", instructions: "Monthly payslip filing. Follow the runbook exactly.", repeat: "on the 3rd of every month", when: "2027-01-03T10:00" }, w.source, "personal");
+    const p = w.book.create({ text: "monthly payslip: file this month's payslip from the work mailbox into Nextcloud", instructions: "Monthly payslip filing. Follow the runbook exactly.", repeat: "on the 3rd of every month", when: "2027-01-03T10:00" }, w.source, "personal");
     if (!p.ok) throw new Error(p.error);
     w.env.clock.set(new Date(ist("2026-12-04T11:00")).toISOString());
     w.book.tick(w.env.clock.now());
     const [eleven] = w.runs(s.id);
-    w.settle(eleven!, { state: "done", agentId: "a11", startedAt: ist("2026-12-04T11:00"), finishedAt: ist("2026-12-04T11:03"), report: "Lyric auth: all healthy" });
+    w.settle(eleven!, { state: "done", agentId: "a11", startedAt: ist("2026-12-04T11:00"), finishedAt: ist("2026-12-04T11:03"), report: "cloud auth: all healthy" });
     w.env.clock.set(new Date(ist("2026-12-04T13:00")).toISOString());
     w.book.tick(w.env.clock.now());
     return { ...w, s, payslip: p.series };
@@ -400,8 +400,8 @@ describe("the views speak of a series once", () => {
     const w = day();
     const view = buildToday(w.env.store, w.env.reminders, w.env.config(), w.env.clock.now(), { running: true, lastTickAt: null, connected: true, problems: [] }, undefined, w.tasks);
     expect(view.series).toHaveLength(2);
-    const lyric = view.series!.find((x) => x.id === w.s.id)!;
-    expect(lyric).toMatchObject({ repeat: "5 times a day", times: "1am, 6am, 11am, 4pm and 9pm", day: "Today", time: "4pm", next: "4pm", last: { kind: "run", when: "11am", outcome: "done", line: "all healthy" } });
+    const auth = view.series!.find((x) => x.id === w.s.id)!;
+    expect(auth).toMatchObject({ repeat: "5 times a day", times: "1am, 6am, 11am, 4pm and 9pm", day: "Today", time: "4pm", next: "4pm", last: { kind: "run", when: "11am", outcome: "done", line: "all healthy" } });
     const pay = view.series!.find((x) => x.id === w.payslip.id)!;
     expect(pay).toMatchObject({ repeat: "on the 3rd of every month", day: "Sun 3 Jan 2027", time: "10am", next: "Sun 3 Jan 2027, 10am", last: null });
     // No run of a series is a card of its own on the table.
@@ -421,7 +421,7 @@ describe("the views speak of a series once", () => {
     expect(days.days.map((d) => d.coming)).toEqual([1, 1, 1]);
     const jan = buildDay(w.env.store, w.env.reminders, w.env.config(), now, parseDate("2027-01-03")!);
     expect(jan.coming.map((c) => [c.text.slice(0, 15), c.time])).toEqual([
-      ["Lyric accounts ", "1am"],
+      ["cloud accounts ", "1am"],
       ["monthly payslip", "10am"],
     ]);
   });
@@ -431,10 +431,10 @@ describe("the views speak of a series once", () => {
     w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
     w.book.tick(w.env.clock.now());
     const four = w.runs(w.s.id).find((t) => t.state === "scheduled")!;
-    w.settle(four, { state: "done", agentId: "a16", startedAt: ist("2026-12-04T16:00"), finishedAt: ist("2026-12-04T16:04"), report: "Lyric auth: AWS refreshed (expired 1h ago → live)." });
+    w.settle(four, { state: "done", agentId: "a16", startedAt: ist("2026-12-04T16:00"), finishedAt: ist("2026-12-04T16:04"), report: "cloud auth: AWS refreshed (expired 1h ago → live)." });
     const basket = basketBetween(w.env.store, w.env.config(), ist("2026-12-04T00:00"), ist("2026-12-05T00:00"));
     expect(basket).toHaveLength(1);
-    expect(basket[0]).toMatchObject({ key: `s:${w.s.id}@2026-12-04`, time: "4:04pm", outcome: "done", detail: "Lyric auth: AWS refreshed (expired 1h ago → live)." });
+    expect(basket[0]).toMatchObject({ key: `s:${w.s.id}@2026-12-04`, time: "4:04pm", outcome: "done", detail: "cloud auth: AWS refreshed (expired 1h ago → live)." });
     expect(basket[0]!.series!.runs.map((r) => r.time)).toEqual(["4:04pm", "11:03am"]);
   });
 
@@ -446,7 +446,7 @@ describe("the views speak of a series once", () => {
     w.settle(four, { state: "running", agentId: "a16", startedAt: ist("2026-12-04T16:00") });
     const runs = buildRuns(w.env.store, w.env.config(), w.env.clock.now()).runs;
     expect(runs).toHaveLength(1);
-    expect(runs[0]).toMatchObject({ id: four.id, state: "running", title: "Lyric accounts auth refresh", series: { repeat: "5 times a day", runs: 2 } });
+    expect(runs[0]).toMatchObject({ id: four.id, state: "running", title: "cloud accounts auth refresh", series: { repeat: "5 times a day", runs: 2 } });
     expect(runs[0]!.earlier!.map((e) => e.agentId)).toEqual(["a11"]);
   });
 
@@ -455,30 +455,30 @@ describe("the views speak of a series once", () => {
     const cfg = w.env.config();
     const now = w.env.clock.now();
     expect(seriesLine(w.env.store, w.book.get(w.s.id)!, cfg, now, quote)).toBe(
-      `- ${w.s.id} · "Lyric accounts auth refresh" · repeats 5 times a day, at 1am, 6am, 11am, 4pm and 9pm · next 4pm · last run 11am: done ("all healthy") · 1 run`,
+      `- ${w.s.id} · "cloud accounts auth refresh" · repeats 5 times a day, at 1am, 6am, 11am, 4pm and 9pm · next 4pm · last run 11am: done ("all healthy") · 1 run`,
     );
     const recaps = new Recaps(w.env.store, w.env.reminders, w.env.clock, w.env.config);
     w.env.clock.set(new Date(ist("2026-12-04T19:00")).toISOString());
     const data = recaps.compose("evening", w.env.clock.now());
-    expect(data.series!.today).toEqual([{ text: "Lyric accounts auth refresh", scope: "personal", times: ["9pm"], repeat: "5 times a day" }]);
+    expect(data.series!.today).toEqual([{ text: "cloud accounts auth refresh", scope: "personal", times: ["9pm"], repeat: "5 times a day" }]);
     expect(data.series!.tomorrow.map((x) => x.times.join(" "))).toEqual(["1am 6am 11am 4pm 9pm"]);
     const cue = recapCueText({ id: "d_1", reminderIds: [], kind: "recap", createdAt: now, state: "pending", attempts: 0 }, data, w.env.clock.now(), cfg);
-    expect(cue).toContain(`Tasks hopkins will do today:\n1. "Lyric accounts auth refresh" at 9pm (it repeats: 5 times a day)`);
-    expect(cue).toContain(`Tasks hopkins will do tomorrow:\n1. "Lyric accounts auth refresh" at 1am, 6am, 11am, 4pm and 9pm (it repeats: 5 times a day)`);
-    expect(cue.match(/Lyric accounts auth refresh/g)).toHaveLength(2);
+    expect(cue).toContain(`Tasks hopkins will do today:\n1. "cloud accounts auth refresh" at 9pm (it repeats: 5 times a day)`);
+    expect(cue).toContain(`Tasks hopkins will do tomorrow:\n1. "cloud accounts auth refresh" at 1am, 6am, 11am, 4pm and 9pm (it repeats: 5 times a day)`);
+    expect(cue.match(/cloud accounts auth refresh/g)).toHaveLength(2);
     const run = w.runs(w.s.id)[0]!;
     const told = taskCueText({ id: "d_2", reminderIds: [], kind: "note", task: { id: run.id, state: "done" }, createdAt: now, state: "pending", attempts: 0 }, run, w.env.clock.now(), cfg, { words: "5 times a day, at 1am, 6am, 11am, 4pm and 9pm", nextAt: ist("2026-12-04T21:00") });
-    expect(told).toContain(`1. "Lyric accounts auth refresh" (the 11am run of a task that repeats 5 times a day, at 1am, 6am, 11am, 4pm and 9pm; next run today 9pm)`);
-    expect(told).toContain(`the run's time ("Lyric auth refresh, 4pm run: …")`);
+    expect(told).toContain(`1. "cloud accounts auth refresh" (the 11am run of a task that repeats 5 times a day, at 1am, 6am, 11am, 4pm and 9pm; next run today 9pm)`);
+    expect(told).toContain(`the run's time ("cloud auth refresh, 4pm run: …")`);
     const prompt = taskPrompt(run, cfg, now, "5 times a day, at 1am, 6am, 11am, 4pm and 9pm");
     expect(prompt).toContain(": this is the 11am run of a task that repeats (5 times a day, at 1am, 6am, 11am, 4pm and 9pm). hopkins starts every run of it by itself: never schedule runs of it.");
-    expect(prompt).toContain(LYRIC_BRIEF);
+    expect(prompt).toContain(AUTH_BRIEF);
   });
 
   it("a report in a few words", () => {
-    expect(fewWords("Lyric auth: all healthy")).toBe("all healthy");
+    expect(fewWords("cloud auth: all healthy")).toBe("all healthy");
     expect(fewWords("- AWS refreshed; GCP left alone\n- second bullet")).toBe("AWS refreshed; GCP left alone");
-    expect(fewWords("Nov 2026 payslip filed as '2026-11-November.pdf' in current/job/lyric/payslip with a link that is very long indeed")).toBe("Nov 2026 payslip filed as '2026-11-November.pdf' in current/job/lyric/payslip with a link…");
+    expect(fewWords("Nov 2026 payslip filed as '2026-11-November.pdf' in current/job/work/payslip with a link that is very long indeed")).toBe("Nov 2026 payslip filed as '2026-11-November.pdf' in current/job/work/payslip with a link…");
   });
 });
 
@@ -491,18 +491,18 @@ describe("the backstop: if an older hopkins comes back, the series does not sile
 
   it("a dormant one-off at the next time: in the file for an older hopkins, invisible to this one", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     const [b] = backstops(w.env.dir);
-    expect(b).toMatchObject({ text: "Lyric accounts auth refresh (backstop)", state: "scheduled", attempts: 0, agentId: null, dueAt: ist("2026-12-04T16:00"), dormant: { series: s.id } });
-    expect(b.instructions.startsWith(`This is the backstop of a recurring task (series ${s.id}): "Lyric accounts auth refresh", 5 times a day, at 1am, 6am, 11am, 4pm and 9pm.`)).toBe(true);
-    expect(b.instructions).toContain(`named "Lyric accounts auth refresh (backstop)" and with this whole text as its brief`);
-    expect(b.instructions.endsWith(LYRIC_BRIEF)).toBe(true);
+    expect(b).toMatchObject({ text: "cloud accounts auth refresh (backstop)", state: "scheduled", attempts: 0, agentId: null, dueAt: ist("2026-12-04T16:00"), dormant: { series: s.id } });
+    expect(b.instructions.startsWith(`This is the backstop of a recurring task (series ${s.id}): "cloud accounts auth refresh", 5 times a day, at 1am, 6am, 11am, 4pm and 9pm.`)).toBe(true);
+    expect(b.instructions).toContain(`named "cloud accounts auth refresh (backstop)" and with this whole text as its brief`);
+    expect(b.instructions.endsWith(AUTH_BRIEF)).toBe(true);
     // This release never sees it: not a task, not on any view, never started.
     expect(w.env.store.tasks().some((t) => t.dormant)).toBe(false);
     expect(w.env.store.getTask(b.id)).toBeUndefined();
     const view = buildToday(w.env.store, w.env.reminders, w.env.config(), w.env.clock.now(), { running: true, lastTickAt: null, connected: true, problems: [] }, undefined, w.tasks);
     expect(view.tasks).toHaveLength(0);
-    expect(comingBetween(w.env.store, w.env.reminders, w.env.config(), w.env.clock.now(), w.env.clock.now(), ist("2026-12-05T00:00")).map((c) => c.text)).toEqual(["Lyric accounts auth refresh"]);
+    expect(comingBetween(w.env.store, w.env.reminders, w.env.config(), w.env.clock.now(), w.env.clock.now(), ist("2026-12-05T00:00")).map((c) => c.text)).toEqual(["cloud accounts auth refresh"]);
     // A reload keeps exactly one, still hidden.
     const again = new Store(w.env.dir, silentLogger);
     again.load();
@@ -513,7 +513,7 @@ describe("the backstop: if an older hopkins comes back, the series does not sile
 
   it("moves on with the series, and goes when it pauses, ends or is cancelled", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
     w.book.tick(w.env.clock.now());
     expect(backstops(w.env.dir).map((b: Task) => fmt(b.dueAt))).toEqual(["2026-12-04 21:00"]);
@@ -533,7 +533,7 @@ describe("the backstop: if an older hopkins comes back, the series does not sile
 
   it("back on this release after an older one ran it: its one-offs are called off, the series runs on, one schedule", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     const file = path.join(w.env.dir, "state.json");
     const state = raw(w.env.dir);
     // An older hopkins ran the backstop at 4pm, and its run made the one-offs it was told to.
@@ -541,7 +541,7 @@ describe("the backstop: if an older hopkins comes back, the series does not sile
     b.state = "done";
     b.attempts = 1;
     b.agentId = "old-agent";
-    b.report = "Lyric auth: all healthy. hopkins fell back to one-off tasks.";
+    b.report = "cloud auth: all healthy. hopkins fell back to one-off tasks.";
     const oneOff = (iso: string) => ({ ...b, id: `t_old${iso.slice(11, 13)}`, state: "scheduled", attempts: 0, agentId: null, report: undefined, dormant: undefined, dueAt: ist(iso) });
     state.tasks.push(oneOff("2026-12-04T21:00"), oneOff("2026-12-05T01:00"));
     fs.writeFileSync(file, JSON.stringify(state));
@@ -565,7 +565,7 @@ describe("the backstop: if an older hopkins comes back, the series does not sile
       w.env.clock.t = t;
       book.tick(t);
       // As the runner would: each run starts and finishes.
-      for (const r of store.tasks()) if (r.series?.id === s.id && r.state === "scheduled") store.putTask({ ...r, state: "done", attempts: 1, agentId: `a-${r.id}`, report: "Lyric auth: all healthy", finishedAt: t });
+      for (const r of store.tasks()) if (r.series?.id === s.id && r.state === "scheduled") store.putTask({ ...r, state: "done", attempts: 1, agentId: `a-${r.id}`, report: "cloud auth: all healthy", finishedAt: t });
     }
     expect(store.tasks().filter((t) => t.series?.id === s.id).map((t) => fmt(t.series!.at))).toEqual(["2026-12-04 21:00", "2026-12-05 01:00"]);
   });
@@ -574,9 +574,9 @@ describe("the backstop: if an older hopkins comes back, the series does not sile
 describe("review fixes", () => {
   it("a paused series asked for again is not 'already set': it says to resume it", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     w.book.pause(s.id);
-    const again = w.book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
+    const again = w.book.create({ text: "cloud accounts auth refresh", instructions: AUTH_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
     expect(again).toMatchObject({ ok: false });
     expect(!again.ok && again.error).toContain(`resume it (action resume, id ${s.id})`);
     expect(w.book.preview(w.book.get(s.id)!, 5)).toEqual([]);
@@ -601,7 +601,7 @@ describe("review fixes", () => {
 
   it("a run's id comes from its series and its minute (a second process making the same run makes the same task)", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
     w.book.tick(w.env.clock.now());
     expect(w.runs(s.id)[0]!.id).toBe(`t_${s.id.slice(2)}${Math.floor(ist("2026-12-04T16:00") / 60_000).toString(36)}`);
@@ -611,7 +611,7 @@ describe("review fixes", () => {
     const told: string[] = [];
     const w = world();
     const book = new SeriesBook(w.env.store, w.tasks, w.env.reminders, w.env.clock, w.env.config, silentLogger, idFactory(), (text) => void told.push(text));
-    const r = book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
+    const r = book.create({ text: "cloud accounts auth refresh", instructions: AUTH_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
     if (!r.ok) throw new Error(r.error);
     const at = (iso: string) => {
       w.env.clock.set(new Date(ist(iso)).toISOString());
@@ -622,24 +622,24 @@ describe("review fixes", () => {
     w.settle(four!, { state: "running", agentId: "a1", startedAt: ist("2026-12-04T16:00") });
     at("2026-12-04T21:00");
     at("2026-12-05T01:00");
-    expect(told).toEqual([`"Lyric accounts auth refresh": skipped the 9pm run: the previous run was still going. Next run tomorrow 1am.`]);
+    expect(told).toEqual([`"cloud accounts auth refresh": skipped the 9pm run: the previous run was still going. Next run tomorrow 1am.`]);
     // It fails at 1:30am and is set to try again at 2am; hopkins is down until 3:40am: the retry is dropped, and said.
     w.settle(w.env.store.getTask(four!.id)!, { state: "scheduled", agentId: null, dueAt: ist("2026-12-05T02:00"), retry: { n: 2, of: 3, why: "x", reason: "y" } });
     at("2026-12-05T03:40");
-    expect(told.at(-1)).toBe(`"Lyric accounts auth refresh": the retry of yesterday's 4pm run did not run (hopkins was offline then); the next run is 6am.`);
+    expect(told.at(-1)).toBe(`"cloud accounts auth refresh": the retry of yesterday's 4pm run did not run (hopkins was offline then); the next run is 6am.`);
     // A run went again (6am), then 11am is skipped behind it: told again (a new streak).
     at("2026-12-05T06:00");
     const six = w.runs(r.series.id).find((t) => t.series!.at === ist("2026-12-05T06:00"))!;
     w.settle(six, { state: "running", agentId: "a6", startedAt: ist("2026-12-05T06:00") });
     at("2026-12-05T11:00");
-    expect(told.at(-1)).toBe(`"Lyric accounts auth refresh": skipped the 11am run: the previous run was still going. Next run 4pm.`);
+    expect(told.at(-1)).toBe(`"cloud accounts auth refresh": skipped the 11am run: the previous run was still going. Next run 4pm.`);
     expect(told).toHaveLength(3);
   });
 
   it("quiet never ends a story they were told: after a retry notice, a question or a stall, the outcome is told", () => {
     const w = world();
-    const s = w.lyric({ quiet: "Lyric auth: all healthy" });
-    const run = (patch: Partial<Task>) => ({ id: "t_x", series: { id: s.id, at: 0 }, state: "done", report: "Lyric auth: all healthy", ...patch }) as Task;
+    const s = w.auth({ quiet: "cloud auth: all healthy" });
+    const run = (patch: Partial<Task>) => ({ id: "t_x", series: { id: s.id, at: 0 }, state: "done", report: "cloud auth: all healthy", ...patch }) as Task;
     expect(w.book.isQuiet(run({}))).toBe(true);
     expect(w.book.isQuiet(run({ told: 1 }))).toBe(false);
     expect(w.book.isQuiet(run({ tries: [{ at: 0, outcome: "failed", why: "x" }] }))).toBe(false);
@@ -648,7 +648,7 @@ describe("review fixes", () => {
 
   it("a series set aside as unreadable is read again on the next load", () => {
     const w = world();
-    w.lyric();
+    w.auth();
     const file = path.join(w.env.dir, "state.json");
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     const good = raw.series[0];
@@ -666,7 +666,7 @@ describe("review round 2", () => {
     const told: string[] = [];
     const w = world();
     const book = new SeriesBook(w.env.store, w.tasks, w.env.reminders, w.env.clock, w.env.config, silentLogger, idFactory(), (text) => void told.push(text));
-    const r = book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
+    const r = book.create({ text: "cloud accounts auth refresh", instructions: AUTH_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
     if (!r.ok) throw new Error(r.error);
     w.env.clock.set(new Date(ist("2026-12-04T16:00")).toISOString());
     book.tick(w.env.clock.now()); // the 4pm run is made; hopkins goes down before it starts
@@ -674,7 +674,7 @@ describe("review round 2", () => {
     book.tick(w.env.clock.now());
     expect(book.get(r.series.id)!.skips.map((k) => fmt(k.at))).toEqual(["2026-12-04 16:00", "2026-12-04 21:00"]);
     // One note for the tick, said after the schedule moved: both skips, and the real next run (review round 3).
-    expect(told).toEqual([`"Lyric accounts auth refresh": skipped the 4pm run and the 9pm run: hopkins was offline then. Next run tomorrow 1am.`]);
+    expect(told).toEqual([`"cloud accounts auth refresh": skipped the 4pm run and the 9pm run: hopkins was offline then. Next run tomorrow 1am.`]);
     // The next run made starts a new streak.
     w.env.clock.set(new Date(ist("2026-12-05T01:00")).toISOString());
     book.tick(w.env.clock.now());
@@ -688,9 +688,9 @@ describe("review round 2", () => {
 
   it("an older hopkins's one-off between tries, or blocked on a prerequisite, is taken back too", () => {
     const w = world();
-    const s = w.lyric();
+    const s = w.auth();
     const b = JSON.parse(fs.readFileSync(path.join(w.env.dir, "state.json"), "utf8")).tasks.find((t: Task) => t.dormant);
-    const base = { ...b, dormant: undefined, text: "Lyric accounts auth refresh (backstop)" };
+    const base = { ...b, dormant: undefined, text: "cloud accounts auth refresh (backstop)" };
     w.env.store.putTask({ ...base, id: "t_retry", state: "scheduled", attempts: 1, agentId: null, retry: { n: 2, of: 3, why: "x", reason: "y" }, dueAt: ist("2026-12-04T17:00") });
     w.env.store.putTask({ ...base, id: "t_prereq", state: "needs-you", attempts: 0, agentId: null, hold: { kind: "prereq", since: 0, missing: ["gpg"] }, dueAt: ist("2026-12-04T21:00") });
     w.env.store.putTask({ ...base, id: "t_working", state: "running", attempts: 1, agentId: "a", dueAt: ist("2026-12-04T13:00") });
@@ -707,10 +707,10 @@ describe("review round 3", () => {
     const told: string[] = [];
     const w = world();
     const book = new SeriesBook(w.env.store, w.tasks, w.env.reminders, w.env.clock, w.env.config, silentLogger, idFactory(), (t) => void told.push(t));
-    const r = book.create({ text: "Lyric accounts auth refresh", instructions: LYRIC_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
+    const r = book.create({ text: "cloud accounts auth refresh", instructions: AUTH_BRIEF, repeat: "daily", at: SLOTS }, w.source, "personal");
     if (!r.ok) throw new Error(r.error);
     // Left by an older hopkins: a one-off that ran at 4pm, failed, and is set to be tried again at 9:05pm.
-    w.env.store.putTask({ id: "t_oldre", text: "Lyric accounts auth refresh (backstop)", instructions: "x", scope: "personal", state: "scheduled", tz: IST, dueAt: ist("2026-12-04T21:05"), cwd: r.series.cwd, agentId: null, attempts: 1, retry: { n: 2, of: 3, why: "SSO down", reason: "later" }, createdAt: w.env.clock.now(), updatedAt: w.env.clock.now(), source: w.source });
+    w.env.store.putTask({ id: "t_oldre", text: "cloud accounts auth refresh (backstop)", instructions: "x", scope: "personal", state: "scheduled", tz: IST, dueAt: ist("2026-12-04T21:05"), cwd: r.series.cwd, agentId: null, attempts: 1, retry: { n: 2, of: 3, why: "SSO down", reason: "later" }, createdAt: w.env.clock.now(), updatedAt: w.env.clock.now(), source: w.source });
     w.env.clock.set(new Date(ist("2026-12-04T17:00")).toISOString());
     book.tick(w.env.clock.now());
     expect(w.env.store.getTask("t_oldre")!.state).toBe("cancelled");

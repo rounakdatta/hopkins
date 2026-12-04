@@ -46,7 +46,7 @@ export function providerNotice(text: string): boolean {
  */
 export function readStop(error: string, tz: string, now: number, heardAt?: number): StopReading {
   const text = error.replace(/\s+/g, " ").trim();
-  if (BILLING.test(text)) return { kind: "sign-in", step: "The account it runs on is out of credit: top it up or switch the account, then say so (or tap Resume now)." };
+  if (BILLING.test(text)) return { kind: "sign-in", step: "The account it runs on is out of credit: top it up or switch the account, then say so (or tap “I've signed in”)." };
   // A usage limit can mention signing in to a higher tier; the limit wins.
   if (LIMIT.test(text)) {
     const resetAt = resetTime(text, tz, now, heardAt);
