@@ -241,6 +241,7 @@ export class SeriesBook {
       ...(input.graceMinutes !== undefined ? { graceMinutes: input.graceMinutes } : {}),
     };
     this.store.putSeries(series);
+    this.backstop(series, now);
     this.store.save();
     this.store.event("series-set", { id: series.id, scope });
     const next = this.preview(series, 10, now);
@@ -276,14 +277,100 @@ export class SeriesBook {
       changed = true;
     }
     for (const s of this.store.series()) {
-      if (s.state !== "active" || s.nextAt === null || s.nextAt > now) continue;
+      if (s.state !== "active") continue;
       try {
-        if (this.advance(s, now)) changed = true;
+        if (this.caughtUpByOlder(s, now)) changed = true;
+        const current = this.store.getSeries(s.id)!;
+        if (current.nextAt === null || current.nextAt > now) continue;
+        if (this.advance(current, now)) changed = true;
       } catch (err) {
         this.log.warn("a recurring task could not be advanced", { series: s.id, error: errorText(err) });
       }
     }
+    for (const s of this.store.series()) {
+      try {
+        if (this.backstop(s, now)) changed = true;
+        if (s.state === "active" && this.takeBack(s, now)) changed = true;
+      } catch (err) {
+        this.log.warn("a recurring task's backstop could not be kept", { series: s.id, error: errorText(err) });
+      }
+    }
     if (changed) this.store.save();
+  }
+
+  // --- the backstop ----------------------------------------------------------------------------
+  //
+  // A pod restart can bring back an older hopkins (the image's), which cannot run a series: the
+  // series would simply stop, silently, until someone noticed. So each live series keeps one dormant
+  // one-off at its next time. This release never sees it (the store keeps it out of the task list).
+  // An older one finds an ordinary scheduled task, runs it, and its brief says to do the job and keep
+  // the schedule going as one-off tasks, as before series existed. When this release is back, those
+  // one-offs (marked by the backstop's words and the series' id) are cancelled, and the series runs
+  // on: one schedule, never two.
+
+  /** Puts the backstop at the series' next time, or drops it when there is none. True when it changed. */
+  private backstop(s: Series, now: number): boolean {
+    const live = s.state === "active" && s.nextAt !== null;
+    const current = this.store.backstopOf(s.id);
+    if (!live) {
+      if (!current) return false;
+      this.store.setBackstop(s.id, null);
+      return true;
+    }
+    const instructions = backstopBrief(s, this.words(s));
+    if (current && current.dueAt === s.nextAt && current.instructions === instructions) return false;
+    // Its own id, never one an ordinary task has (an older hopkins may have run an earlier backstop).
+    let id = current?.id ?? this.makeId("t");
+    for (let i = 0; !current && this.store.getTask(id) && i < 1_000; i++) id = this.makeId("t");
+    this.store.setBackstop(s.id, {
+      id,
+      text: `${s.text} (backstop)`,
+      instructions,
+      scope: s.scope,
+      state: "scheduled",
+      tz: s.tz,
+      dueAt: s.nextAt!,
+      cwd: s.cwd,
+      agentId: null,
+      attempts: 0,
+      createdAt: current?.createdAt ?? now,
+      updatedAt: now,
+      source: s.source,
+      ...(s.supervise ? { supervise: s.supervise } : {}),
+    });
+    return true;
+  }
+
+  /**
+   * Times an older hopkins already ran for this series while it was back (its backstop, and the
+   * one-offs that backstop made): handled, so they are not run again. True when the series moved on.
+   */
+  private caughtUpByOlder(s: Series, now: number): boolean {
+    let latest = s.doneUpTo;
+    for (const t of this.store.tasks()) {
+      if (t.series || t.state === "scheduled") continue;
+      const mine = t.dormant?.series === s.id || (t.instructions.startsWith(BACKSTOP_HEAD) && t.instructions.includes(`(series ${s.id})`));
+      if (mine && t.dueAt > latest && t.dueAt <= now) latest = t.dueAt;
+    }
+    if (latest === s.doneUpTo) return false;
+    const anchor = parseLocalIso(s.anchor);
+    const next = anchor ? nextTaskOccurrence(anchor, s.repeat as TaskRepeat, latest, s.tz) : null;
+    this.store.putSeries({ ...s, doneUpTo: latest, nextAt: next, updatedAt: now });
+    this.store.event("series-caught-up", { id: s.id });
+    return true;
+  }
+
+  /** One-offs an older hopkins made from a backstop while it ran: this release runs the series again, so they are called off. */
+  private takeBack(s: Series, now: number): boolean {
+    let n = 0;
+    for (const t of this.store.tasks()) {
+      if (t.series || t.state !== "scheduled" || t.agentId || t.hold || (t.attempts ?? 0) > 0) continue;
+      if (!t.instructions.startsWith(BACKSTOP_HEAD) || !t.instructions.includes(`(series ${s.id})`)) continue;
+      this.store.putTask({ ...t, state: "cancelled", finishedAt: now, updatedAt: now, error: "hopkins runs the recurring task again" });
+      this.store.event("series-took-back", { id: s.id, task: t.id });
+      n++;
+    }
+    return n > 0;
   }
 
   /** One series whose time has come: run the latest time (or skip it), skip the ones before it, move on. */
@@ -342,6 +429,7 @@ export class SeriesBook {
     };
     if (made) this.store.putTask(made);
     this.store.putSeries(updated);
+    this.backstop(updated, now);
     if (made) {
       this.store.event("series-run", { id: s.id, task: made.id, late: made.lateFrom !== undefined });
       this.log.info("recurring task due", { series: s.id, task: made.id });
@@ -400,6 +488,7 @@ export class SeriesBook {
     this.callOff(s, now, "cancelled with its series");
     const next: Series = { ...s, state: "cancelled", nextAt: null, endedAt: now, endedWhy: "cancelled", updatedAt: now };
     this.store.putSeries(next);
+    this.backstop(next, now);
     this.store.save();
     this.store.event("series-cancelled", { id });
     const working = this.runsOf(id).some((t) => t.state === "running");
@@ -414,6 +503,7 @@ export class SeriesBook {
     this.callOff(s, now, "its series was paused before it started");
     const next: Series = { ...s, state: "paused", pausedAt: now, updatedAt: now };
     this.store.putSeries(next);
+    this.backstop(next, now);
     this.store.save();
     this.store.event("series-paused", { id });
     return { ok: true, series: next, message: `Paused: ${s.text}. No runs until you resume it${this.runsOf(id).some((t) => t.state === "running") ? "; the one at work finishes as usual" : ""}.` };
@@ -429,6 +519,7 @@ export class SeriesBook {
     const next = anchor ? nextTaskOccurrence(anchor, s.repeat as TaskRepeat, Math.max(now, s.doneUpTo), s.tz) : null;
     const updated: Series = { ...s, state: next === null ? "ended" : "active", pausedAt: undefined, doneUpTo: Math.max(now, s.doneUpTo), nextAt: next, updatedAt: now, ...(next === null ? { endedAt: now, endedWhy: "its last date has passed" } : {}) };
     this.store.putSeries(updated);
+    this.backstop(updated, now);
     this.store.save();
     this.store.event("series-resumed", { id });
     return { ok: true, series: updated, message: next === null ? `${s.text} has no times left: its last date has passed.` : `Resumed: ${s.text}. Next run ${this.when(next, now)}.` };
@@ -499,6 +590,25 @@ export class SeriesBook {
       })
       .join(", ");
   }
+}
+
+const BACKSTOP_HEAD = "This is the backstop of a recurring task";
+
+/**
+ * What a backstop's run is told: only an older hopkins ever starts it, so it does the job and keeps
+ * the schedule going as one-off tasks until a hopkins that runs series is back.
+ */
+export function backstopBrief(s: Series, words: RepeatWords): string {
+  const daily = s.repeat.every === "minute" || s.repeat.every === "hour" || s.repeat.every === "day" || Boolean(s.repeat.at?.length);
+  return [
+    `${BACKSTOP_HEAD} (series ${s.id}): "${s.text}", ${words.full}. hopkins 0.5.2 and later start every run of it themselves and never start this one-off. It runs only because an older hopkins came back (after a restart), which cannot run recurring tasks. So:`,
+    `1. Do this run's job, exactly as the brief below says.`,
+    `2. Keep the schedule going until a hopkins that runs recurring tasks is back: with the hopkins_task tool (action list, then create), make sure a scheduled one-off task exists for each of its times ${daily ? "in the next 72 hours" : "among its next three"}, named "${s.text} (backstop)" and with this whole text as its brief (this part included). Never create duplicates: match the exact name and time. If you do not have the tool, say so.`,
+    `3. In your report, add one line: hopkins fell back to one-off tasks for this; once hopkins 0.5.2 or later is back, it cancels them and runs the recurring task again.`,
+    ``,
+    `The brief:`,
+    s.instructions,
+  ].join("\n");
 }
 
 /** Adds a note about times it did not run (the last 30 are kept). */

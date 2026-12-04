@@ -342,6 +342,12 @@ export const TaskSchema = z.looseObject({
   keepOpen: z.boolean().optional().catch(undefined),
   /** One run of a recurring task (0.5.2): the series, and the time it stands for (its slot). */
   series: z.object({ id: z.string(), at: z.number() }).optional().catch(undefined),
+  /**
+   * A recurring task's backstop (0.5.2): a one-off at its next time that this release never shows or
+   * starts (the store keeps it out of the task list), and that an older hopkins, which cannot run a
+   * series, finds as an ordinary task and runs. See server/series.ts.
+   */
+  dormant: z.object({ series: z.string() }).optional().catch(undefined),
 });
 export type Task = z.infer<typeof TaskSchema>;
 
