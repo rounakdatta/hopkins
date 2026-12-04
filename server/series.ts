@@ -305,14 +305,19 @@ export class SeriesBook {
       }
     }
     for (const id of new Set([...skipped.keys(), ...dropped.keys()])) {
-      const s = this.store.getSeries(id);
-      if (!s) continue;
-      const next = s.state === "active" && s.nextAt !== null ? this.when(s.nextAt, now) : null;
-      for (const t of dropped.get(id) ?? []) this.tell(`${quote(t.text)}: the retry of ${runName(t.series!.at, this.config(), now)} did not run (hopkins was offline then)${next ? `; the next run is ${next}` : ""}.`, now);
-      const told = this.skipNote(s, skipped.get(id) ?? [], now);
-      if (told !== s) {
-        this.store.putSeries(told);
-        changed = true;
+      try {
+        const s = this.store.getSeries(id);
+        if (!s) continue;
+        const next = s.state === "active" && s.nextAt !== null ? this.when(s.nextAt, now) : null;
+        for (const t of dropped.get(id) ?? []) this.tell(`${quote(t.text)}: the retry of ${runName(t.series!.at, this.config(), now)} did not run (hopkins was offline then)${next ? `; the next run is ${next}` : ""}.`, now);
+        const told = this.skipNote(s, skipped.get(id) ?? [], now);
+        if (told !== s) {
+          this.store.putSeries(told);
+          changed = true;
+        }
+      } catch (err) {
+        // A note that could not be told is not worth a tick: the schedule, the backstops and the save go on.
+        this.log.warn("a recurring task's note could not be told", { series: id, error: errorText(err) });
       }
     }
     for (const s of this.store.series()) {
@@ -437,7 +442,7 @@ export class SeriesBook {
     const caughtUp = due.length < MAX_TIMES_PER_TICK || t === null || t > now;
     if (late > this.graceMs(s) || !caughtUp) {
       skips = withSkip(skips, { at: due[0]!, why: "hopkins was offline then", ...(due.length > 1 ? { count: due.length } : {}) });
-        added.push(skips.at(-1)!);
+      added.push(skips.at(-1)!);
       this.store.event("series-skipped", { id: s.id, why: "offline", count: due.length });
     } else {
       if (offline.length) {
