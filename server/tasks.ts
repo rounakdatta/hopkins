@@ -295,9 +295,9 @@ export class Tasks {
     return formatWhen(task.dueAt, cfg.tz, now, cfg.clock);
   }
 
-  create(input: CreateTaskInput, source: Source, scope: Scope): Result<{ task: Task; confirmation: string }> {
+  /** What a task and a recurring task both need: its words, a whole brief, a folder that exists, how it is watched. */
+  prepare(input: CreateTaskInput, source: Source, scope: Scope): Result<{ text: string; instructions: string; cwd: string; supervise: Supervise | null }> {
     const cfg = this.config();
-    const now = this.clock.now();
     const text = normalizeText(input.text ?? "");
     if (!text) return { ok: false, error: "text is empty: say what to do, in their words" };
     const instructions = (input.instructions ?? "").trim();
@@ -310,14 +310,23 @@ export class Tasks {
     if (instructions.length > MAX_BRIEF) {
       return { ok: false, error: `the brief is ${instructions.length.toLocaleString("en")} characters; at most ${MAX_BRIEF.toLocaleString("en")} fit. Shorten it (point to files and notes instead of pasting them)` };
     }
+    const cwd = this.folderFor(input.cwd, scope, source, cfg);
+    if (!cwd.ok) return cwd;
+    return { ok: true, text, instructions, cwd: cwd.folder, supervise: superviseFrom(input) };
+  }
+
+  create(input: CreateTaskInput, source: Source, scope: Scope): Result<{ task: Task; confirmation: string }> {
+    const cfg = this.config();
+    const now = this.clock.now();
+    const base = this.prepare(input, source, scope);
+    if (!base.ok) return base;
+    const { text, instructions } = base;
     const ctx = this.reminders.whenContext(now);
     const parsed = parseWhen(input.when ?? "", ctx);
     if (!parsed.ok) {
       return { ok: false, error: `${parsed.reason}. Ask the user when, offering these options`, needsTime: true, suggestions: parsed.suggestions ?? suggestTimes(undefined, ctx) };
     }
     if (parsed.instant < now - 60_000) return { ok: false, error: "that time has already passed" };
-    const cwd = this.folderFor(input.cwd, scope, source, cfg);
-    if (!cwd.ok) return cwd;
     let by: number | undefined;
     if (input.by?.trim()) {
       const deadline = parseWhen(input.by, ctx);
@@ -325,7 +334,7 @@ export class Tasks {
       if (deadline.instant <= Math.max(parsed.instant, now)) return { ok: false, error: "the deadline is before the task's time" };
       by = deadline.instant;
     }
-    const supervise = superviseFrom(input);
+    const supervise = base.supervise;
     const task: Task = {
       id: newId("t"),
       text,
@@ -334,7 +343,7 @@ export class Tasks {
       state: "scheduled",
       tz: cfg.tz,
       dueAt: Math.max(parsed.instant, now),
-      cwd: cwd.folder,
+      cwd: base.cwd,
       agentId: null,
       attempts: 0,
       createdAt: now,
@@ -466,6 +475,8 @@ export class TaskRunner {
   /** How the runs' own signs are read (transcripts, progress files, commits) and the host's room. */
   signals: RunSignals | null = null;
   host: HostProbe | null = null;
+  /** Recurring tasks: when a series' next run is (a retry never lands on or after it). */
+  series: { nextRunOf(task: Task): number | null; wordsFor(task: Task): string | null; busyBeside(task: Task): string | null } | null = null;
   /** The prerequisites a task can name (gpg, net:, file:, the host's own checks). */
   prereqs: Prereqs | null = null;
   /** Tasks whose next step is being decided (by a model): nothing else touches them meanwhile. */
@@ -532,7 +543,9 @@ export class TaskRunner {
       // A late check still tells something about today: it simply runs. A late task runs only if
       // that still makes sense (before its deadline, or judged harmless); otherwise it waits to be asked.
       // A task hopkins itself held (queued, waiting for a reset, being picked up again) is not late.
-      if (task.kind !== "check" && !task.hold && now - task.dueAt > cfg.taskGraceMs) {
+      // A run of a recurring task is never "missed": its series skips a time it is too late for (and
+      // the next time comes anyway), so one that is still here simply starts.
+      if (task.kind !== "check" && !task.series && !task.hold && now - task.dueAt > cfg.taskGraceMs) {
         if (this.retries) void this.lateOrMissed(task.id);
         else this.settle(task.id, { state: "missed" }, now);
         continue;
@@ -866,7 +879,7 @@ export class TaskRunner {
     if (!port || !claimed || claimed.state !== "scheduled" || this.following.has(id)) return;
     const cfg = this.config();
     const now = this.clock.now();
-    const base = claimed.kind === "check" ? (this.checks?.prompt(claimed) ?? null) : taskPrompt(claimed, cfg, now);
+    const base = claimed.kind === "check" ? (this.checks?.prompt(claimed) ?? null) : taskPrompt(claimed, cfg, now, this.series?.wordsFor(claimed) ?? null);
     if (base === null) {
       // Its reminder is gone or closed: nothing to check any more.
       this.put({ ...claimed, state: "cancelled", updatedAt: now, finishedAt: now });
@@ -1120,7 +1133,7 @@ export class TaskRunner {
     for (const m of missing) this.store.setOutage(m.name, { since: outages[m.name]?.since ?? now, toldAt: outages[m.name]?.toldAt ?? now });
     this.put({ ...current, state: "needs-you", hold: { kind: "prereq", since: now, missing: missing.map((m) => m.name), step, ...(current.hold?.agentId ? { agentId: current.hold.agentId } : {}) }, report: `Needs you before it can start: ${step}`, unreported: undefined, updatedAt: now });
     this.store.event("task-blocked", { id, missing: missing.map((m) => m.name).join(",") });
-    if (fresh) this.reporter.report(this.store.getTask(id)!, now);
+    if (fresh) this.tell(this.store.getTask(id)!, now);
     return false;
   }
 
@@ -1466,7 +1479,7 @@ export class TaskRunner {
     this.store.event("task-limit", { id, waits, until: at });
     this.log.info("a run waits for a usage limit to reset", { task: id, until: new Date(at).toISOString() });
     // A wait of hours (a weekly limit) is news; a short one is only shown on its card.
-    if (at - now > LONG_WAIT_MS) this.reporter.note?.(`${quote(task.text)}: stopped by a usage limit; hopkins carries it on at ${formatWhen(at, cfg.tz, now, cfg.clock)}, when it resets.`, now);
+    if (at - now > LONG_WAIT_MS) this.notice(id, `${quote(task.text)}: stopped by a usage limit; hopkins carries it on at ${formatWhen(at, cfg.tz, now, cfg.clock)}, when it resets.`, now);
   }
 
   /** A sign-in only the user can fix: they hear at once, with the step; the run carries on by itself once it works. */
@@ -1596,7 +1609,7 @@ export class TaskRunner {
       if (state === "stalled" && !before?.stalledToldAt) {
         live.stalledToldAt = now;
         this.store.event("task-stalled", { id });
-        this.reporter.note?.(`${quote(after.text)}: no sign of progress for ${spanText(idle)} (it last ${activity} at ${formatWhen(last, cfg.tz, now, cfg.clock)}). It may be stuck: open it, nudge it or stop it from Today.`, now);
+        this.notice(id, `${quote(after.text)}: no sign of progress for ${spanText(idle)} (it last ${activity} at ${formatWhen(last, cfg.tz, now, cfg.clock)}). It may be stuck: open it, nudge it or stop it from Today.`, now);
       }
       if (changed || live.stalledToldAt !== before?.stalledToldAt || now - (before?.checkedAt ?? 0) > 5 * 60_000) {
         // A good stretch after a pick-up: the counts of deaths, limit waits and sign-in retries in a row start again.
@@ -1858,6 +1871,8 @@ export class TaskRunner {
     if (!task) return { ok: false, message: `There is no task ${id}.` };
     // Already at work: nothing to carry on (a nudge is its own control, and interrupts the step).
     if (task.state === "running") return { ok: false, message: `It is already at work: ${task.text}.` };
+    const other = this.series?.busyBeside(task) ?? null;
+    if (other) return { ok: false, message: other };
     const now = this.clock.now();
     const agentId = task.hold?.agentId ?? (task.state === "failed" || task.state === "needs-you" ? task.agentId : null);
     // Paused before it ever ran (queued, or not yet due): back in line at its time, or now if that has passed.
@@ -1917,6 +1932,8 @@ export class TaskRunner {
   async runNow(id: string): Promise<ControlResult> {
     const task = this.store.getTask(id);
     if (!task) return { ok: false, message: `There is no task ${id}.` };
+    const other = this.series?.busyBeside(task) ?? null;
+    if (other) return { ok: false, message: other };
     const alive = task.state === "running" ? task.agentId : await this.liveRun(task);
     if (alive === "unknown") return { ok: false, message: "Paseo did not say whether its earlier run is still at work, so nothing was started. Try again in a minute." };
     if (alive) {
@@ -1960,7 +1977,11 @@ export class TaskRunner {
         const task = this.store.getTask(id);
         if (!task || task.state !== "running") return;
         const why = patch.report ?? patch.error ?? "it did not work";
-        const decision = await retries.decide(task, why, advice);
+        let decision = await retries.decide(task, why, advice);
+        // A run of a recurring task is never tried again at or after the series' next run: that run
+        // does the same job (two would only overlap).
+        const nextRun = this.series?.nextRunOf(task) ?? null;
+        if (decision.retry && nextRun !== null && decision.at >= nextRun - 60_000) decision = { ...decision, retry: false, reason: "the next run of the series comes first" };
         const current = this.store.getTask(id);
         // Cancelled, or answered and moved on, while deciding: stay quiet.
         if (!current || current.state !== "running" || current.attempts !== task.attempts || this.wentOn(id)) return;
@@ -1972,7 +1993,7 @@ export class TaskRunner {
           this.put(next, true);
           this.store.event("task-retry", { id, n: tries.length + 1, by: decision.by });
           this.log.info("task will be tried again", { task: id, try: tries.length + 1, by: decision.by });
-          this.reporter.report(next, at, decision.at);
+          this.tell(next, at, decision.at);
         } else {
           this.put({ ...current, tries, runs });
           this.settle(id, { state: "failed", ...patch }, at);
@@ -2034,7 +2055,27 @@ export class TaskRunner {
     // Nor about a turn they stopped themselves: they were there.
     const quiet = this.quiet.delete(id);
     if (closed) this.signInTries.delete(id);
-    if (fresh && !quiet) this.reporter.report(next, now);
+    if (fresh && !quiet) this.tell(next, now);
+  }
+
+  /** Tells the user an outcome (or a retry), and remembers that this task was talked about. */
+  private tell(task: Task, now: number, retryAt?: number): void {
+    // The reporter first: it judges "quiet when healthy" by what was told before this outcome.
+    this.reporter.report(task, now, retryAt);
+    this.markTold(task.id, now);
+  }
+
+  /** News about a run that is not an outcome (it stalled, a long limit wait): told, and remembered. */
+  private notice(id: string, text: string, now: number): void {
+    this.reporter.note?.(text, now);
+    this.markTold(id, now);
+  }
+
+  private markTold(id: string, now: number): void {
+    const current = this.store.getTask(id);
+    if (!current || current.told === now) return;
+    this.store.putTask({ ...current, told: now });
+    this.store.save();
   }
 
   /**
@@ -2047,6 +2088,8 @@ export class TaskRunner {
     // A run's marks only ever get set (hopkins's last message, the user's, its tab closed or kept): a
     // copy read before one was set must not undo it.
     if (before?.runs && task.runs) task = { ...task, runs: withRunMarks(task.runs, before.runs) };
+    // Nor that it was talked about (a notice told while this copy was out).
+    if (before?.told !== undefined && (task.told ?? 0) < before.told) task = { ...task, told: before.told };
     // Only an open stretch adds time: a re-read that sets a waiting task "running" for a moment, to
     // record how its turn ended, opens none (and must not count the hours it waited).
     const ends = before?.stretchAt !== undefined && task.state !== "running";

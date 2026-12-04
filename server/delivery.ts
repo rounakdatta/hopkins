@@ -7,6 +7,7 @@ import type { Config } from "./config";
 import { formatWhen, zonedParts } from "../shared/time";
 import { errorText, type Logger } from "./log";
 import { cueText, noteCueText, quote, recapCueText, taskCueText } from "./prompts";
+import { wordsOf } from "./series-view";
 import type { RecapData } from "./recaps";
 import { newId, type Clock, type Reminders } from "./reminders";
 import type { Store } from "./store";
@@ -273,7 +274,10 @@ export class DeliveryQueue {
       if (!task || task.state !== d.task.state || (d.task.retryAt !== undefined && task.dueAt !== d.task.retryAt)) return null;
       // A newer outcome for the same task is queued: it says what is true now, so this one would only repeat it.
       if (this.store.deliveries().some((o) => o.id !== d.id && o.task?.id === task.id && o.createdAt > d.createdAt)) return null;
-      return { reminderIds: [], cue: (delivery) => taskCueText(delivery, task, this.clock.now(), this.config()), onSent: () => undefined };
+      // One run of a recurring task: the message says which run, and when the next comes.
+      const series = task.series ? this.store.getSeries(task.series.id) : undefined;
+      const seriesCue = series ? { words: wordsOf(series, this.config()).full, nextAt: series.state === "active" ? series.nextAt : null } : null;
+      return { reminderIds: [], cue: (delivery) => taskCueText(delivery, task, this.clock.now(), this.config(), seriesCue), onSent: () => undefined };
     }
     if (d.kind === "note") {
       if (!d.note) return null;

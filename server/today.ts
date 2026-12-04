@@ -9,8 +9,9 @@ import type { Reminders } from "./reminders";
 import { brief } from "./checkins";
 import { basketToday, machineNow, waitingOnYou } from "./desk";
 import { anyRuns } from "./runs";
-import { askedIdOf, atPhrase, type Tasks } from "./tasks";
+import { askedIdOf, atPhrase, isOpen as isOpenTask, type Tasks } from "./tasks";
 import { controlsOf, liveOf, questionOf } from "./supervision-view";
+import { liveSeries, seriesItem } from "./series-view";
 
 export interface Health {
   running: boolean;
@@ -132,8 +133,17 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
     // The list is capped, but never past what needs them or what is running: the badge, the hand
     // and the machine are counted from it.
     tasks: ((list) => {
-      const must = list.filter((t) => t.state === "running" || t.state === "needs-you" || t.state === "missed");
-      return [...must, ...list.filter((t) => !must.includes(t))].slice(0, Math.max(30, must.length));
+      // A recurring task's runs are its row's: of the finished ones, only each series' latest is kept
+      // here (its picked-up card opens it), so five runs a day never crowd out other tasks.
+      const latest = new Set<string>();
+      const trimmed = list.filter((t) => {
+        if (!t.series || isOpenTask(t)) return true;
+        if (latest.has(t.series.id)) return false;
+        latest.add(t.series.id);
+        return true;
+      });
+      const must = trimmed.filter((t) => t.state === "running" || t.state === "needs-you" || t.state === "missed");
+      return [...must, ...trimmed.filter((t) => !must.includes(t))].slice(0, Math.max(30, must.length));
     })(tasks?.list(now) ?? []).map((t) => ({
       id: t.id,
       text: t.text,
@@ -169,10 +179,12 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
           : null,
       controls: controlsOf(t),
       ...(t.runs?.length ? { runs: t.runs.map((r) => ({ when: formatWhen(r.startedAt, cfg.tz, now, cfg.clock), how: r.how, outcome: r.outcome ?? null, why: r.why ?? null, resumes: r.resumes?.length ?? 0 })) } : {}),
+      ...(t.series ? { series: { id: t.series.id, at: t.series.at, time: timeLabel(t.series.at, cfg.tz, cfg.clock) } } : {}),
     })),
     machine: machineNow(store, cfg, noticing?.backfill ?? store.backfill(), now),
     ...basketToday(store, cfg, now),
     // The tasks above are only the last few days'; Runs keeps every run, so an empty desk can still lead there.
     hasRuns: anyRuns(store),
+    series: liveSeries(store).map((s) => seriesItem(store, s, cfg, now)),
   };
 }
