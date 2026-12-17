@@ -48,6 +48,8 @@ export interface Config {
   archiveRunsAfterMs: number;
   /** Close a run's tab (archive it) this long after its done report reached the user; null: leave tabs open. */
   closeDoneRunsAfterMs: number | null;
+  /** The bills feed, or "" for none. */
+  billsUrl: string;
 }
 
 export function expandHome(p: string): string {
@@ -92,6 +94,7 @@ export function resolveConfig(values: HopkinsSettings, dataDir: string): Config 
     digestMs: values.digestHours * 3_600_000,
     archiveRunsAfterMs: values.archiveRunsAfterDays * 86_400_000,
     closeDoneRunsAfterMs: values.closeDoneRuns ? values.closeDoneRunsAfterSeconds * 1_000 : null,
+    billsUrl: values.billsUrl.trim(),
   };
 }
 

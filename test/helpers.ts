@@ -59,6 +59,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     digestMs: 0,
     archiveRunsAfterMs: 0,
     closeDoneRunsAfterMs: null,
+    billsUrl: "",
     ...overrides,
   };
 }

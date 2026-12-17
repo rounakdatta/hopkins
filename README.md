@@ -6,7 +6,7 @@
 
 Say *"remind me to call Ma on Sunday at 10"* to any agent in [Paseo](https://paseo.sh). On Sunday at 10 a conversation called **hopkins** says *"Call Ma. You'd said Sunday morning."*, and your phone buzzes. Answer right there: *"done"*, *"snooze an hour"*, *"move it to 6"*.
 
-It can also get things **done** at a time: *"today at 8pm, do my web check-in, and make sure the passport number and date of birth match"*. At 8pm hopkins starts an agent with your usual setup to do it, and tells you how it went. A repeating reminder can be a **check-in** that asks *"Had some fruit today?"* with **Yes** and **Not today**, or how you feel with a mood slider, and keeps every answer. And a reminder can **stop by itself**: *"remind me to go to bed at 11 until I'm waking up by 7:30"* checks your sleep data each morning and stops once it has held a week.
+It can also get things **done** at a time: *"today at 8pm, do my web check-in, and make sure the passport number and date of birth match"*. At 8pm hopkins starts an agent with your usual setup to do it, and tells you how it went. A repeating reminder can be a **check-in** that asks *"Had some fruit today?"* with **Yes** and **Not today**, or how you feel with a mood slider, and keeps every answer. And a reminder can **stop by itself**: *"remind me to go to bed at 11 until I'm waking up by 7:30"* checks your sleep data each morning and stops once it has held a week. Give it an address that lists your **bills**, and each one stays with you until it is paid.
 
 hopkins is built around a few rules:
 
@@ -25,6 +25,7 @@ hopkins plugin (inside the Paseo daemon)
   ├─ scheduler   checks every 15 s; catches up after downtime
   ├─ tasks       starts an agent at the time you gave, watches it as long as it works, reads its report
   ├─ conditions  a daily read-only check behind reminders that stop by themselves
+  ├─ bills       asks your feed what is to pay and what is paid
   └─ delivery    writes the reminder into the hopkins conversation → Paseo pushes it
 hopkins conversation   one agent that turns due reminders into short messages
                        and handles your replies
@@ -103,6 +104,8 @@ When a reminder arrives, reply in the hopkins conversation with "done", "snooze 
 
 **Reminders that stop by themselves.** The rule is made concrete when you set it: what to look at, when each day, and how many days in a row. Each day's check is read-only and answers yes, no or "could not tell"; a day it could not tell neither breaks nor extends the streak, and a second check on the same day replaces the first. You hear about it when it stops, or if it could not check for three days running; never on an ordinary day.
 
+**Bills.** hopkins can read your bills from a **feed**: an address of yours that lists them as JSON and says which are paid (a script over your bank's data, a finance app's API; the format is in [docs/bills.md](docs/bills.md)). Each one to pay is a reminder with its amount and day on it: *pay the Kestrel card bill · ₹4,250 · due Thursday*. It goes out when the bill arrives, comes back three days before it is due, the day before, on the day and each day it is late, and stays under **Needs you** until the payment shows, when it closes by itself. Mark one done that never shows as paid, and it comes back once to say so. A feed that stops answering closes nothing, and Today says so. No model takes part: what the feed does not say is never guessed.
+
 ## Settings
 
 | Setting | Default | |
@@ -124,6 +127,7 @@ When a reminder arrives, reply in the hopkins conversation with "done", "snooze 
 | Progress note | every 2 h | while anything runs, never at night; 0 for none |
 | Close done runs' tabs | on, 1 minute after the report reaches you | archived in Paseo, never deleted; Runs and History still open them. Runs that need you, didn't work, or that you typed into stay open |
 | Archive finished runs | after 14 days | archived in Paseo, never deleted; Runs still opens them |
+| Bills feed | none | an address that lists your bills ([docs/bills.md](docs/bills.md)), asked every 15 minutes |
 | Check model | the task model | the daily checks behind "until" reminders (a lighter model is plenty) |
 | Paused | off | hold deliveries; they arrive when resumed |
 
@@ -135,6 +139,7 @@ Checks a task can name besides `gpg`, `net:` and `file:` live in `checks.json` i
   - the hopkins conversation's model sees the reminders it writes about, and a task's agent sees its brief;
   - with a model key set, that model sees what noticing reads (what you typed), the one-time import's excerpts, and a failed task's description, the start of its brief and the failure (to decide a retry).
 - **Watching runs only reads.** hopkins reads the times of a Claude Code run's session files and the last part of its own, a progress file or repository the task names (`git log -1`), and the host's load and memory. A task's checks run before it starts: `gpg` asks the local GPG agent, `net:<url>` sends a HEAD request to that address, and checks of your own run the shell commands you wrote into `checks.json` on the host.
+- **The bills feed is only asked.** hopkins sends that address a plain request for the list and nothing else. What it answers stays in the state file; the hopkins conversation's model sees a bill's name, amount and day when it writes about it.
 - **Logs never contain reminder text.** Paseo copies plugin output into the daemon log, so hopkins logs only ids, counts and states. The event journal records transitions, not content.
 - **Tasks act for you, and only when you asked.** A task's agent runs at the time you gave, in your usual setup and permission mode, from the brief written when you asked. It is told to stop and ask before anything that costs money, needs a code, or does not match, and hopkins never reports a task done unless its agent said so. Checks behind "until" reminders are read-only.
 - **The hopkins conversation runs in a normal permission mode.** Only its own reminder tools are pre-approved. Reminder text and titles are treated as data, so even a planted instruction would have to ask before touching a shell or a file.

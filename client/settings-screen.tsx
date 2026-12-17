@@ -123,6 +123,16 @@ export function SettingsScreen(props: PluginSurfaceProps) {
         />
       </SettingsSection>
 
+      <SettingsSection title="Bills">
+        <SettingsInput
+          label="Feed"
+          hint="An address that lists your bills as JSON (see README). Each unpaid one stays under “Needs you” and closes by itself once the feed has it paid. Leave empty for none."
+          initialValue={values.billsUrl}
+          placeholder="http://bills.local/api/bills"
+          onChangeText={(billsUrl) => saveSoon({ billsUrl: billsUrl.trim() })}
+        />
+      </SettingsSection>
+
       <SettingsSection title="Noticing">
         <SettingsSwitch
           label="Notice things in conversations"

@@ -6,6 +6,7 @@ import type { Delivery, RecapKind, Reminder, Task } from "../shared/model";
 import type { Config } from "./config";
 import { formatWhen, zonedParts, whenPhrase } from "../shared/time";
 import { errorText, type Logger } from "./log";
+import { billWords } from "./bill-view";
 import { cueText, noteCueText, quote, recapCueText, taskCueText } from "./prompts";
 import { wordsOf } from "./series-view";
 import type { RecapData } from "./recaps";
@@ -84,6 +85,13 @@ export function inQuietHours(cfg: Config, now: number): boolean {
   return from < until ? t >= from && t < until : t >= from || t < until;
 }
 
+/** Quiet hours when they are set; otherwise 11pm to 7am, when nobody wants news that can wait. */
+export function isNight(cfg: Config, now: number): boolean {
+  if (cfg.quiet) return inQuietHours(cfg, now);
+  const { hour } = zonedParts(now, cfg.tz);
+  return hour >= 23 || hour < 7;
+}
+
 /** Queued during quiet hours that have ended since: it waited, so it is told with the rest. */
 function heldThroughQuiet(cfg: Config, createdAt: number, now: number): boolean {
   return Boolean(cfg.quiet) && inQuietHours(cfg, createdAt) && now - createdAt < 24 * 3_600_000;
@@ -102,6 +110,8 @@ export class DeliveryQueue {
     private readonly log: Logger,
     private readonly options: DeliveryOptions = defaultDeliveryOptions,
     private readonly recaps: RecapSource | null = null,
+    /** Brings these reminders up to date right before they go out (a bill may be paid by now). */
+    private readonly freshen: (reminderIds: readonly string[]) => Promise<void> = async () => undefined,
   ) {}
 
   get busy(): boolean {
@@ -267,6 +277,7 @@ export class DeliveryQueue {
 
   /** What to say and what to record once it is said; null when there is nothing left to send. */
   private async prepare(d: Delivery, now: number): Promise<{ reminderIds: string[]; cue: (delivery: Delivery) => string; onSent: (delivery: Delivery, at: number) => void } | null> {
+    const billOf = (r: Reminder) => billWords(this.store, r, this.config(), now);
     if (d.kind === "note" && d.task) {
       const task = this.store.getTask(d.task.id);
       // Moved on since this was queued (answered, retried, cancelled): the newer outcome has its own message.
@@ -289,15 +300,16 @@ export class DeliveryQueue {
       const data = await this.recaps.compose(recap.kind, now);
       return {
         reminderIds: [],
-        cue: (delivery) => recapCueText(delivery, data, this.clock.now(), this.config()),
+        cue: (delivery) => recapCueText(delivery, data, this.clock.now(), this.config(), billOf),
         onSent: () => this.recaps!.markSent(recap.kind, recap.date),
       };
     }
-    const live = this.liveReminders(d, now);
+    await this.freshen(d.reminderIds);
+    const live = this.liveReminders(d, this.clock.now());
     if (live.length === 0) return null;
     return {
       reminderIds: live.map((r) => r.id),
-      cue: (delivery) => cueText(delivery, live, this.clock.now(), this.config()),
+      cue: (delivery) => cueText(delivery, live, this.clock.now(), this.config(), billOf),
       onSent: (delivery, at) => this.reminders.markFired(delivery.reminderIds, delivery, at),
     };
   }

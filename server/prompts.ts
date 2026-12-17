@@ -55,9 +55,14 @@ function sourceLine(r: Reminder, now: number, cfg: Config): string {
   return [`set ${where}`.trim(), sameDay ? "today" : `on ${when}`].filter((s) => s !== "set").join(" ");
 }
 
+/** For a reminder about a bill: whether it is paid, and what there is to pay by when (see bill-view.ts). */
+type BillOf = (r: Reminder) => string | null;
+
 /** The cue that asks the hopkins conversation to write a due or re-ping message. */
-export function cueText(delivery: Delivery, reminders: Reminder[], now: number, cfg: Config): string {
+export function cueText(delivery: Delivery, reminders: Reminder[], now: number, cfg: Config, billOf: BillOf = () => null): string {
   const lines = reminders.map((r, i) => {
+    const bill = billOf(r);
+    if (bill) return `${i + 1}. ${quote(r.text)}: a bill, ${bill}${r.important ? "; important" : ""}.`;
     const due = r.dueAt ?? r.last?.dueAt ?? now;
     const lateBy = now - due;
     const timing =
@@ -80,12 +85,13 @@ export function cueText(delivery: Delivery, reminders: Reminder[], now: number, 
       : asks.length === reminders.length && reminders.length === 1
         ? ` It is a check-in: ask its question as one short, warm line in their voice (close to the one given, never a quiz). A card under the cue already lets them answer with a tap, so never mention cards, buttons or how to answer.`
         : ` For a check-in, ask its question in a few warm words. Cards under the cue already let them answer with a tap, so never mention cards, buttons or how to answer.`;
+  const billAsk = reminders.some(billOf) ? ` With a bill, give its amount and when it is due, exactly as written here ("Pay the gas bill: £42.50, due tomorrow.").` : "";
   if (delivery.kind === "nudge") {
     return [
       `<hopkins:nudge id="${delivery.id}">`,
       ...lines,
       `</hopkins:nudge>`,
-      `Send it once more, shorter: just the thing to do, in their words. No preamble. Only the message.`,
+      `Send it once more, shorter: just the thing to do, in their words. No preamble. Only the message.${billAsk}`,
     ].join("\n");
   }
   return [
@@ -94,7 +100,9 @@ export function cueText(delivery: Delivery, reminders: Reminder[], now: number, 
     `</hopkins:due>`,
     (reminders.length === 1
       ? `Write it as they'd want to read it on a lock screen: the thing to do, in their words, as one short sentence ("Water the ferns."). Add a few words only when they help: that it is late, or where it came from if that was days ago. No preamble, no "reminder", no "due now". Only the message.`
-      : `Write one message, one short line per reminder: the thing to do, in their words. Add a few words only where they help (late, or set days ago). No preamble. Only the message.`) + askLine,
+      : `Write one message, one short line per reminder: the thing to do, in their words. Add a few words only where they help (late, or set days ago). No preamble. Only the message.`) +
+      askLine +
+      billAsk,
   ].join("\n");
 }
 
@@ -103,10 +111,10 @@ export function isCueText(text: string): boolean {
 }
 
 /** The cue for a morning note or an evening recap. Built at send time from the current list. */
-export function recapCueText(delivery: Delivery, data: RecapData, now: number, cfg: Config): string {
+export function recapCueText(delivery: Delivery, data: RecapData, now: number, cfg: Config, billOf: BillOf = () => null): string {
   const when = (r: Reminder) => (r.dueAt === null ? "" : ` at ${formatWhen(r.dueAt, cfg.tz, now, cfg.clock)}`);
   const list = (items: Reminder[], withTime: boolean) =>
-    items.map((r, i) => `${i + 1}. ${quote(r.text)}${withTime ? when(r) : ""}${r.important ? " (important)" : ""}${r.scope === "work" ? " (work)" : ""}`);
+    items.map((r, i) => `${i + 1}. ${quote(r.text)}${withTime ? when(r) : ""}${billOf(r) ? ` (a bill, ${billOf(r)})` : ""}${r.important ? " (important)" : ""}${r.scope === "work" ? " (work)" : ""}`);
   const lines = [`<hopkins:recap kind="${data.kind}" id="${delivery.id}">`];
   if (data.waiting.length) lines.push("Delivered, not done yet:", ...list(data.waiting.slice(0, 5), false));
   if (data.today.length) lines.push(data.kind === "morning" ? "Today:" : "Still today:", ...list(data.today.slice(0, 6), true));

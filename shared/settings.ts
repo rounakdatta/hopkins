@@ -67,6 +67,8 @@ export const settingsSchema = z.object({
   closeDoneRuns: z.boolean().default(true),
   /** Seconds between a run's report reaching you and its tab closing (a tab you are looking at waits longer). */
   closeDoneRunsAfterSeconds: z.number().int().min(0).max(86_400).default(60),
+  /** An address that lists your bills as JSON (docs/bills.md): each unpaid one stays under Needs you until it says it is paid. Empty: none. */
+  billsUrl: z.string().default(""),
   /** Stop delivering (reminders still queue up and arrive when resumed). */
   paused: z.boolean().default(false),
   /** Notice open loops in conversations and suggest them (needs a model key). */
