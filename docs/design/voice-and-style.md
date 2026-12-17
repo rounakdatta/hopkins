@@ -51,7 +51,8 @@ meta 13/18, muted). Today's cards, the day piles, Done today, Runs and the Notic
 
 **Icons mean one thing each:** `Repeat` repeats · `Smile` a mood check-in · `ListChecks` a yes/no
 check-in · `Flag` important · `Tag`/"work" the work scope · `Clock` a time · `CircleAlert` needs
-you · `KeyRound` a permission or sign-in · `Square` stop · `Sparkles` noticed by hopkins.
+you · `KeyRound` a permission or sign-in · `Square` stop · `Sparkles` noticed by hopkins ·
+`ReceiptText` a bill · `Target` what makes it close by itself.
 
 **Colour.** Muted ink for meta; accent for "hopkins is doing it" and the one primary action;
 warning for "needs you" and exceptions only. Light and dark come from the theme's colours, mixed,

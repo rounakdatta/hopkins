@@ -9,6 +9,8 @@ import { addDays, compareDates, formatLocalDate, localDateOf, longDate, parseLoc
 import type { Config } from "./config";
 import type { Reminders } from "./reminders";
 import type { Store } from "./store";
+import { isOwed } from "./bill-feed";
+import { billLine } from "./bill-view";
 import { liveOf } from "./supervision-view";
 import { liveSeries, timesBetween, wordsOf } from "./series-view";
 
@@ -44,7 +46,8 @@ export function basketBetween(store: Store, cfg: Config, start: number, end: num
     const endedOnAnswer = r.state === "done" && (r.answers ?? []).some((a) => a.at === r.closedAt);
     if ((r.state === "done" || r.state === "dropped") && within(r.closedAt) && !endedOnAnswer) {
       const outcome = r.state === "done" ? "done" : r.until?.metAt ? "held" : r.repeat ? "stopped" : "dropped";
-      out.push({ key: `r:${r.id}`, from: `r:${r.id}`, kind: "reminder", id: r.id, text: r.text, at: r.closedAt, time: time(r.closedAt), outcome, detail: null, repeat: false, scope: r.scope });
+      const bill = store.billOf(r.id)?.bill;
+      out.push({ key: `r:${r.id}`, from: `r:${r.id}`, kind: "reminder", id: r.id, text: r.text, at: r.closedAt, time: time(r.closedAt), outcome, detail: bill && !isOwed(bill) ? billLine(bill, cfg, r.closedAt) : null, repeat: false, scope: r.scope });
     }
     for (const at of r.doneAt ?? []) {
       // The closing one is the reminder's own card above.
@@ -194,7 +197,7 @@ export function machineNow(store: Store, cfg: Config, backfill: BackfillState, n
 export function comingBetween(store: Store, reminders: Reminders, cfg: Config, now: number, start: number, end: number): PileCard[] {
   const from = Math.max(start, now + 1);
   const out: PileCard[] = [];
-  const card = (r: Reminder, at: number, projected: boolean): PileCard => ({
+  const card = (r: Reminder, at: number, projected: boolean, bill = store.billOf(r.id)?.bill): PileCard => ({
     key: projected ? `r:${r.id}@${at}` : `r:${r.id}`,
     kind: "reminder",
     id: r.id,
@@ -205,6 +208,7 @@ export function comingBetween(store: Store, reminders: Reminders, cfg: Config, n
     projected,
     important: r.important,
     asks: Boolean(r.ask),
+    ...(bill ? { bill: billLine(bill, cfg, now) } : {}),
     scope: r.scope,
   });
   for (const r of store.reminders()) {

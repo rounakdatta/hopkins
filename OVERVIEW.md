@@ -14,6 +14,7 @@ hopkins is a reminders companion for Paseo. Tell any agent "remind me to call th
   - When a task fails, hopkins tries again only when that could work, at a time chosen from why it failed: first the agent's own advice, then a model's judgement, then a fixed rule.
   - It makes at most three tries, never retries past a deadline you gave, and never retries a run that is waiting for your answer.
 - **Repeats that stop by themselves.** "Remind me to go to bed at 11 until I'm up by 7:30 for a week." An agent checks the rule once a day and is told only to read. The reminder stops once the rule has held for the chosen number of days in a row.
+- **Bills.** Optional, and needs a feed: an address of yours that lists your bills as JSON and says which are paid (see Setup). Each one to pay stays under Needs you with its amount and day, comes back as that day nears, and closes by itself once the payment shows.
 - **Noticing.** Optional, and needs a model key (see Setup).
   - When a conversation goes quiet, hopkins can look at what you typed for things you meant to do ("I'll send the deck Friday").
   - Once, on request, it can read your past Claude Code conversations.
@@ -38,6 +39,7 @@ Tap a card to pick it up and see everything about it; a run's card can pause, nu
 - **Reminders, check-ins and tasks** work without setup.
   - The hopkins conversation uses the model set in settings.
   - Tasks use the provider, mode and folder set in settings. The mode defaults to the provider's own default.
+- **Bills** need a feed: put its address in settings. Its format is in `docs/bills.md` in the repository. hopkins talks to no bank itself.
 - **The model features** use a small model through an Anthropic-compatible API: noticing, the history import and retry decisions.
   - Put an API key on the first line of `llm-key` in the plugin's data folder, and optionally an endpoint URL on the second line.
   - Without a key, noticing and the import stay off, and retries follow the fixed rule.
@@ -58,7 +60,7 @@ Tap a card to pick it up and see everything about it; a run's card can pause, nu
   - **Noticing:** the text you typed in a conversation since hopkins last read it, plus the agent's last reply.
   - **The one-time history import:** excerpts of your past Claude Code conversations and the memory notes under `~/.claude/projects`.
   - **Retry decisions:** the task's description, the start of its brief, and the failure.
-- **Connections.** hopkins itself connects only to the Paseo daemon, its own localhost MCP server, the model API when a key is set, and the addresses tasks name in `net:` checks. It does not download or install software.
+- **Connections.** hopkins itself connects only to the Paseo daemon, its own localhost MCP server, the model API when a key is set, the bills feed when its address is set (a plain request for the list, every 15 minutes), and the addresses tasks name in `net:` checks. It does not download or install software.
 
 ## Limitations
 

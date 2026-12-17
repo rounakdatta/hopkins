@@ -126,13 +126,14 @@ export function outcomeLine(entry: BasketEntry): string | null {
         if (runs > 1) return `${runs} runs today · last: ${clip(fewWords(entry.detail) ?? "done", 140)}`;
         return entry.detail ? clip(firstSentence(entry.detail), 160) : null;
       }
-      return entry.repeat ? "Done for this time" : null;
+      // A bill says what became of it ("Paid ₹4,250 on Mon 25 Jan").
+      return entry.repeat ? "Done for this time" : entry.detail;
     case "held":
       return "It held, so it stopped by itself";
     case "stopped":
       return "Stopped repeating";
     case "dropped":
-      return "Dropped";
+      return entry.detail ?? "Dropped";
     case "cancelled":
       return "Cancelled";
     case "failed":
@@ -237,13 +238,14 @@ export function machineSince(item: MachineItem): string | null {
   return item.since ? `since ${item.since}` : null;
 }
 
-/** How a card is called out loud, for screen readers and the picked-up title. */
+/** How a card is called out loud, for screen readers and the picked-up title. A bill's says what there is to pay. */
 export function cardLabel(card: DeskCard): string {
+  const withBill = (label: string, { bill }: TodayItem) => (bill ? `${label}: ${bill.line}` : label);
   switch (card.place) {
     case "hand":
-      return card.kind === "reminder" ? card.item.text : card.task.text;
+      return card.kind === "reminder" ? withBill(card.item.text, card.item) : card.task.text;
     case "table":
-      return said(card.entry);
+      return card.entry.kind === "reminder" ? withBill(said(card.entry), card.entry.item) : said(card.entry);
     case "machine":
       return card.item.kind === "check" ? `Checking ${card.item.text}` : card.item.text;
     case "basket":

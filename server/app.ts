@@ -12,8 +12,10 @@ import { card as checkinCard, CheckIns } from "./checkins";
 import { localDateOf, zonedToInstant } from "../shared/time";
 import { hopkinsSettings, settingsSchema, type HopkinsSettings } from "../shared/settings";
 import { Backfill } from "./backfill";
+import { billWords } from "./bill-view";
+import { Bills } from "./bills";
 import { resolveConfig, scopeFor, type Config } from "./config";
-import { defaultDeliveryOptions, DeliveryQueue, type RecapSource } from "./delivery";
+import { defaultDeliveryOptions, DeliveryQueue, isNight, type RecapSource } from "./delivery";
 import { consoleLogger, errorText, type Logger } from "./log";
 import { AnthropicLlm, patient, readCredentials, sleepFor } from "./llm";
 import { Retries } from "./retry";
@@ -34,20 +36,11 @@ import { defaultDataDir, Store } from "./store";
 import { PaseoThreadPort, paseoTimelineReader, THREAD_LABEL } from "./thread-port";
 import { buildDay, buildDays, parseDate } from "./desk";
 import { buildToday, noticedItems } from "./today";
-import { inQuietHours } from "./delivery";
 import { liveOf } from "./supervision-view";
 import { quote } from "./prompts";
-import { zonedParts } from "../shared/time";
 import type { Task } from "../shared/model";
 import { buildRuns, nameRunWorkspaces, taskTextOf } from "./runs";
 import { createTools } from "./tools";
-
-/** Quiet hours when they are set; otherwise 11pm to 7am, when nobody wants a progress note. */
-function isNight(cfg: Config, now: number): boolean {
-  if (cfg.quiet) return inQuietHours(cfg, now);
-  const hour = zonedParts(now, cfg.tz).hour;
-  return hour >= 23 || hour < 7;
-}
 
 export interface StartOptions {
   dataDir?: string;
@@ -85,7 +78,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     },
     markSent: (kind, date) => recaps.markSent(kind, date),
   };
-  const queue = new DeliveryQueue(store, reminders, () => (link.connected ? port : null), clock, getConfig, log, defaultDeliveryOptions, recapSource);
+  const queue = new DeliveryQueue(store, reminders, () => (link.connected ? port : null), clock, getConfig, log, defaultDeliveryOptions, recapSource, (ids) => bills.freshen(ids));
   // Tasks: "at 8pm, do X". They start from the scheduler's tick and report through the queue.
   const tasks = new Tasks(store, reminders, clock, getConfig);
   const taskPort = new PaseoTaskPort(link);
@@ -142,6 +135,19 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     log,
   );
   runner.checks = conditions;
+  // Bills: the user's feed says what is to pay and what is paid; each unpaid one is a reminder until then.
+  const bills = new Bills(
+    store,
+    reminders,
+    (text, now) => {
+      queue.enqueueNote(text, now, { canWait: true });
+      changed();
+    },
+    () => changed(),
+    clock,
+    getConfig,
+    log,
+  );
   const scheduler = new Scheduler(reminders, queue, clock, getConfig, log, recaps, {
     tick: (now) => {
       conditions.tick(now);
@@ -151,6 +157,11 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
         book.tick(now);
       } catch (err) {
         log.error("recurring tasks could not be advanced", { error: errorText(err) });
+      }
+      try {
+        bills.tick(now);
+      } catch (err) {
+        log.error("bills could not be looked at", { error: errorText(err) });
       }
       runner.tick(now);
       digest(now);
@@ -247,6 +258,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     ...(link.connected ? [] : [`Not connected to Paseo yet${link.lastError ? ` (${link.lastError})` : ""}.`]),
     ...(link.connected && !link.own ? ["Running on a fallback connection: a reminder may not buzz while an earlier one is unread."] : []),
     ...queue.problems(clock.now()),
+    ...[bills.problem(clock.now())].filter((p) => p !== null),
     ...(config.paused ? ["Paused: reminders are held until you resume them in settings."] : []),
   ];
   const today = (): TodayView => ({
@@ -258,6 +270,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       { running: scheduler.running, lastTickAt: scheduler.lastTickAt, connected: link.connected, problems: problems() },
       { suggestions, available: llm.available && config.noticing, backfill: backfill.status() },
       tasks,
+      bills.feed,
     ),
     rev: store.revision(),
   });
@@ -389,6 +402,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     runner,
     conditions,
     checkins,
+    billOf: (r) => billWords(store, r, config, clock.now()),
     config: getConfig,
     clock,
     isThread: (agentId) => agentId === store.threadAgentId(),
@@ -488,7 +502,9 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     const result =
       input.action === "snooze"
         ? reminders.change(input.id, { when: input.until?.trim() || "in 1h" })
-        : reminders.close(input.id, input.action === "done" ? "done" : "dropped");
+        : input.action === "drop" && store.get(input.id)?.repeat && store.billOf(input.id)
+          ? reminders.change(input.id, { repeat: null }) // "Stop repeating" on a bill: it is still to pay
+          : reminders.close(input.id, input.action === "done" ? "done" : "dropped");
     if (!result.ok) return { ok: false, message: result.error };
     changed();
     return { ok: true, message: result.confirmation };
@@ -654,6 +670,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
   return () => {
     stopped = true;
     scheduler.stop();
+    bills.stop();
     mcp.stop();
     clearInterval(refresh);
     if (notifyTimer) clearTimeout(notifyTimer);
