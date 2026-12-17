@@ -32,6 +32,8 @@ export interface ToolDeps {
   runner?: TaskRunner;
   conditions?: Conditions;
   checkins?: CheckIns;
+  /** Whether it is paid, and what there is to pay by when, for a reminder about a bill (absent in tests that need none). */
+  billOf?: (r: Reminder) => string | null;
   config: () => Config;
   clock: Clock;
   /** True when the calling agent is the hopkins conversation itself. */
@@ -110,7 +112,9 @@ function failure(r: Extract<Result<unknown>, { ok: false }>, deps: ToolDeps, ver
 }
 
 export function reminderLine(r: Reminder, deps: ToolDeps): string {
-  const bits = [r.id, r.text, r.state === "fired" ? `was due ${deps.reminders.describeDue(r)}, delivered, not done yet` : deps.reminders.describeDue(r)];
+  const bill = deps.billOf?.(r);
+  const fired = r.state === "fired";
+  const bits = [r.id, r.text, ...(bill ? [bill] : []), ...(fired && bill ? [] : [fired ? `was due ${deps.reminders.describeDue(r)}, delivered, not done yet` : deps.reminders.describeDue(r)])];
   const repeat = deps.reminders.describeRepeatOf(r);
   if (repeat) bits.push(repeat);
   if (r.until && !r.until.metAt) bits.push(`stops after ${r.until.inARow} days in a row (${r.until.streak} so far)`);

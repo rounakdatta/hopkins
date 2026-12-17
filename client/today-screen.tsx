@@ -169,7 +169,7 @@ export function TodayScreen(props: PluginScreenProps) {
   const today = view.date ?? "";
   // Nothing at all, ever: only then the first-run invitation. Having closed everything is "All clear".
   const empty =
-    desk.hand.length + desk.table.length + desk.machine.length + desk.basket.length + view.someday.length + view.noticed.length + view.tasks.length + view.recentlyClosed.length === 0 && !view.yesterday;
+    desk.hand.length + desk.table.length + desk.machine.length + desk.basket.length + view.someday.length + view.noticed.length + view.tasks.length + view.recentlyClosed.length === 0 && !view.yesterday && !view.bills;
   // The switcher shows wherever it leads somewhere: on an empty desk, once there are runs to see.
   const tabs = !empty || view.hasRuns === true;
   const done = () => setCloseSignal((n) => n + 1);
@@ -217,6 +217,11 @@ export function TodayScreen(props: PluginScreenProps) {
                   />
                   {phone && rhythms ? <Rhythms rhythms={view.rhythms} colors={colors} compact /> : null}
                   <View style={{ gap: space.m }}>
+                    {view.bills ? (
+                      <Fold colors={colors} title="Bills" summary={view.bills.summary}>
+                        <Bills bills={view.bills} colors={colors} />
+                      </Fold>
+                    ) : null}
                     {view.someday.length > 0 ? (
                       <Fold colors={colors} title="Someday" count={view.someday.length}>
                         <Card colors={colors}>
@@ -412,6 +417,26 @@ function Rhythms(props: { rhythms: CheckinBrief[]; colors: Colors; compact: bool
         </Rows>
       </Card>
     </Section>
+  );
+}
+
+/** Every bill the feed has: to pay, coming, and paid of late. The ones to pay have cards above. */
+function Bills(props: { bills: NonNullable<TodayView["bills"]>; colors: Colors }) {
+  const { bills, colors } = props;
+  return (
+    <>
+      <Card colors={colors}>
+        <Rows colors={colors}>
+          {bills.rows.map((b) => (
+            <View key={b.id} style={{ paddingHorizontal: space.l, paddingVertical: 12, gap: 2 }}>
+              <Text style={[type.title, { color: colors.foreground }]}>{b.name}</Text>
+              <Text style={[type.meta, tabular, { color: colors.foregroundMuted }]}>{b.line}</Text>
+            </View>
+          ))}
+        </Rows>
+      </Card>
+      {bills.seen ? <Text style={[type.small, { color: colors.foregroundMuted, paddingHorizontal: space.xs }]}>{bills.seen}</Text> : null}
+    </>
   );
 }
 

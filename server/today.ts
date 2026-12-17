@@ -6,6 +6,8 @@ import { addDays, dayLabel, formatClock, formatLocalDate, localDateOf, longDate,
 import type { Config } from "./config";
 import type { Store } from "./store";
 import type { Reminders } from "./reminders";
+import { billItem, billList } from "./bill-view";
+import type { Feed } from "./bill-feed";
 import { brief } from "./checkins";
 import { basketToday, machineNow, waitingOnYou } from "./desk";
 import { anyRuns } from "./runs";
@@ -70,7 +72,7 @@ export function noticedItems(noticing: NoticingView | undefined, limit = NOTICED
   }));
 }
 
-export function buildToday(store: Store, reminders: Reminders, cfg: Config, now: number, health: Health, noticing?: NoticingView, tasks?: Tasks): TodayView {
+export function buildToday(store: Store, reminders: Reminders, cfg: Config, now: number, health: Health, noticing?: NoticingView, tasks?: Tasks, bills: Feed | null = null): TodayView {
   const recaps = store.recaps();
   const endOfToday = zonedToInstant({ ...addDays(localDateOf(now, cfg.tz), 1), hour: 0, minute: 0 }, cfg.tz);
   // "9am" today, "yesterday at 9am", "Sun 15 Nov at 9am": when something was due, as people say it.
@@ -84,7 +86,11 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
   // Each check-in's record is worked out once per view, though it shows in two places.
   const briefs = new Map<string, ReturnType<typeof brief>>();
   const briefOf = (r: Reminder) => briefs.get(r.id) ?? (briefs.set(r.id, brief(r, now)), briefs.get(r.id)!);
-  const item = (r: Reminder, waitingNow = false): TodayItem => ({
+  const billOf = (r: Reminder) => {
+    const record = store.billOf(r.id);
+    return record && billItem(record, bills, cfg, now);
+  };
+  const item = (r: Reminder, waitingNow = false, bill = billOf(r)): TodayItem => ({
     id: r.id,
     text: r.text,
     scope: r.scope,
@@ -93,7 +99,7 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
     dueAt: r.dueAt,
     when: reminders.describeDue(r, now),
     repeat: reminders.describeRepeatOf(r),
-    source: sourceLabel(r),
+    source: bill ? null : sourceLabel(r),
     firedAt: r.last?.firedAt ?? null,
     seen: r.last ? Boolean(r.last.seenAt) : null,
     late: Boolean(r.last?.late),
@@ -105,7 +111,9 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
     until: r.until && !r.until.metAt
       ? { inARow: r.until.inARow, streak: r.until.streak, last: r.until.log.at(-1)?.note ?? null, met: r.until.log.at(-1)?.met ?? null }
       : null,
+    ...(bill ? { bill } : {}),
   });
+  const list = bills && billList(bills, cfg, now);
   const all = store.reminders();
   const waiting = waitingOnYou(all, now);
   const waitingIds = new Set(waiting.map((r) => r.id));
@@ -198,5 +206,6 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
     // The tasks above are only the last few days'; Runs keeps every run, so an empty desk can still lead there.
     hasRuns: anyRuns(store),
     series: liveSeries(store).map((s) => seriesItem(store, s, cfg, now)),
+    ...(list?.rows.length ? { bills: list } : {}),
   };
 }
