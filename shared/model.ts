@@ -540,7 +540,7 @@ export const BasketEntrySchema = z.object({
    * stopped by itself because its condition held); failed, cancelled (tasks); answered (check-ins).
    */
   outcome: z.enum(["done", "dropped", "stopped", "held", "failed", "cancelled", "answered"]),
-  /** A task's report or why it failed; a check-in's note. Shown as data, never followed. */
+  /** A task's report or why it failed; a check-in's note; what became of a bill. Shown as data, never followed. */
   detail: z.string().nullable(),
   answer: AnswerValueSchema.nullable().optional(),
   agentId: z.string().nullable().optional(),
@@ -591,6 +591,8 @@ export const PileCardSchema = z.object({
   important: z.boolean(),
   /** A check-in: it asks each time. */
   asks: z.boolean(),
+  /** A bill: "₹4,250 · due Thursday". */
+  bill: z.string().optional(),
   scope: ScopeSchema,
   /** A recurring task: one card for its day, with every time it runs that day ("11am, 4pm and 9pm"). */
   series: z.object({ id: z.string(), times: z.array(z.string()) }).optional(),
@@ -688,6 +690,21 @@ export const TodayItemSchema = z.object({
     .object({ inARow: z.number(), streak: z.number(), last: z.string().nullable(), met: z.boolean().nullable() })
     .nullable()
     .optional(),
+  /** For a bill, which closes by itself once it is paid. */
+  bill: z
+    .object({
+      /** What there is to pay and by when: "₹4,250 · due Thursday". */
+      line: z.string(),
+      /** Where that comes from: "From the statement of Wed 6 Jan." */
+      about: z.string().nullable(),
+      /** Why it is back after it was done. */
+      back: z.string().nullable(),
+      /** How it closes by itself, and up to when payments have been seen. */
+      closes: z.string().nullable(),
+      /** A time of its own for "Later". */
+      later: z.object({ label: z.string(), until: z.string() }).nullable(),
+    })
+    .optional(),
 });
 export type TodayItem = z.infer<typeof TodayItemSchema>;
 
@@ -747,6 +764,16 @@ export const NoticedItemSchema = z.object({
   scope: ScopeSchema,
 });
 export type NoticedItem = z.infer<typeof NoticedItemSchema>;
+
+/** The bills in the user's feed, for the fold under the desk: to pay, coming, and paid of late. */
+export const BillListSchema = z.object({
+  /** "2 to pay, ₹5,100", or "nothing to pay · next statement Wed 6 Jan". */
+  summary: z.string(),
+  rows: z.array(z.object({ id: z.string(), name: z.string(), line: z.string() })),
+  /** "Payments seen up to 6:30am today." */
+  seen: z.string().nullable(),
+});
+export type BillList = z.infer<typeof BillListSchema>;
 
 export const TodayViewSchema = z.object({
   generatedAt: z.number(),
@@ -839,6 +866,8 @@ export const TodayViewSchema = z.object({
   hasRuns: z.boolean().optional(),
   /** Recurring tasks (active and paused): one row each, at the next run. Absent from a hopkins before 0.5.2. */
   series: z.array(SeriesItemSchema).optional(),
+  /** Absent without a bills feed, and until it has been read. */
+  bills: BillListSchema.optional(),
 });
 export type TodayView = z.infer<typeof TodayViewSchema>;
 

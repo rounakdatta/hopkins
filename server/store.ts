@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { ArchivedTaskSchema, BackfillStateSchema, DeliverySchema, idleBackfill, ReminderSchema, SeriesSchema, SuggestionSchema, TaskSchema, type ArchivedTask, type BackfillState, type Delivery, type Reminder, type Series, type Suggestion, type Task } from "../shared/model";
+import { BillSchema } from "./bill-feed";
 import { errorText, type Logger } from "./log";
 
 const RecapStateSchema = z.object({
@@ -20,6 +21,27 @@ export type RecapState = z.infer<typeof RecapStateSchema>;
 /** A prerequisite found missing (GPG locked, say): since when, and when the user was told, so one outage is told once. */
 const OutageSchema = z.object({ since: z.number(), toldAt: z.number().optional() });
 export type Outage = z.infer<typeof OutageSchema>;
+
+/** A bill that has, or had, a reminder (see bills.ts). */
+const BillRecordSchema = z.looseObject({
+  /** As the feed last had it. */
+  bill: BillSchema,
+  /** The feed has closed it (paid, settled, carried): should it be owed again, it comes back. */
+  closed: z.boolean().optional(),
+  /** Why it came back after it was done. */
+  back: z.string().optional(),
+  /** It came back because no payment followed their done. The next done is final. */
+  doubted: z.boolean().optional(),
+});
+export type BillRecord = z.infer<typeof BillRecordSchema>;
+
+const BillsStateSchema = z.looseObject({
+  /** By its reminder's id. */
+  records: z.record(z.string(), BillRecordSchema),
+  /** The feed cannot be read, or is old: since when, why, and whether the user was told. */
+  trouble: z.object({ since: z.number(), why: z.string(), told: z.boolean().optional() }).optional(),
+});
+export type BillsState = z.infer<typeof BillsStateSchema>;
 
 // Unknown keys are kept (a later release's), so a load and save here never loses them.
 const StateSchema = z.looseObject({
@@ -50,10 +72,12 @@ const StateSchema = z.looseObject({
    * and simply starts no runs for it. Read one by one, like tasks (see splitSeries).
    */
   series: z.array(SeriesSchema).default([]),
+  /** Bills (0.6). A new key: an older hopkins keeps it as it is, and their reminders as ordinary ones. */
+  bills: BillsStateSchema.default({ records: {} }).catch({ records: {} }),
 });
 export type State = z.infer<typeof StateSchema>;
 
-const emptyState = (): State => ({ version: 1, reminders: [], deliveries: [], thread: { agentId: null }, recaps: { morning: null, evening: null, sent: {} }, suggestions: [], cursors: {}, backfill: idleBackfill(), tasks: [], archive: [], outages: {}, supervisor: {}, series: [] });
+const emptyState = (): State => ({ version: 1, reminders: [], deliveries: [], thread: { agentId: null }, recaps: { morning: null, evening: null, sent: {} }, suggestions: [], cursors: {}, backfill: idleBackfill(), tasks: [], archive: [], outages: {}, supervisor: {}, series: [], bills: { records: {} } });
 
 /**
  * Reads the file's tasks one by one: a task this release cannot read (a later release's, or a
@@ -419,6 +443,22 @@ export class Store {
 
   setCursor(agentId: string, cursor: { epoch: string; seq: number }): void {
     this.state.cursors[agentId] = cursor;
+  }
+
+  // --- bills -----------------------------------------------------------------
+
+  bills(): Readonly<BillsState> {
+    return this.state.bills;
+  }
+
+  /** Saved with the next save. */
+  setBills(bills: BillsState): void {
+    this.state.bills = bills;
+  }
+
+  /** The bill a reminder is about, if it is about one. */
+  billOf(reminderId: string): BillRecord | undefined {
+    return this.state.bills.records[reminderId];
   }
 
   // --- tasks -----------------------------------------------------------------

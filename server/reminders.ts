@@ -59,7 +59,7 @@ export function normalizeText(text: string): string {
   return text.replace(/\s+/g, " ").trim().replace(/^remind me (to |about )?/i, "").slice(0, MAX_TEXT);
 }
 
-const isOpen = (r: Reminder) => r.state === "scheduled" || r.state === "someday" || r.state === "fired";
+export const isOpen = (r: Reminder) => r.state === "scheduled" || r.state === "someday" || r.state === "fired";
 
 export class Reminders {
   constructor(
@@ -315,9 +315,7 @@ export class Reminders {
       r.anchor = s.anchor;
       r.repeat = repeat;
       assumed = s.assumed;
-      // Opened again after it was done: the day it was done keeps its card in the basket.
-      if (current.state === "done" && current.closedAt !== undefined) r.doneAt = [...(r.doneAt ?? []).filter((t) => t >= now - DONE_DAYS * 86_400_000), current.closedAt];
-      delete r.closedAt;
+      reopen(r, current, now);
     } else if (patch.repeat !== undefined) {
       // New repeat, same time of day: re-anchor on the current schedule.
       r.repeat = repeat;
@@ -390,6 +388,28 @@ export class Reminders {
     this.store.save();
     this.store.event(as === "done" ? "done" : "dropped", { id: r.id, state: r.state });
     return { ok: true, reminder: r, confirmation };
+  }
+
+  /**
+   * Goes out at exactly `at`: for what hopkins keeps by itself (a bill). Made now, or set again
+   * whatever its state; a repeat carries on from its own rule afterwards.
+   */
+  ring(id: string, at: number, text?: string): void {
+    const now = this.clock.now();
+    const { tz } = this.config();
+    const current = this.store.get(id);
+    const r: Reminder = current
+      ? structuredClone(current)
+      : { id, text: "", scope: "personal", important: false, state: "scheduled", tz, dueAt: at, anchor: null, repeat: null, firedCount: 0, snoozes: 0, createdAt: now, updatedAt: now, source: { via: "import", at: now } };
+    if (current) reopen(r, current, now);
+    r.state = "scheduled";
+    r.dueAt = at;
+    if (!r.repeat) r.anchor = formatLocalIso(toLocal(at, tz));
+    r.text = text ?? r.text;
+    r.updatedAt = now;
+    this.store.put(r);
+    this.store.save();
+    this.store.event(current ? "changed" : "created", { id, state: r.state });
   }
 
   forget(id: string): boolean {
@@ -497,4 +517,10 @@ export const DONE_DAYS = 62;
 /** Notes that this occurrence of a repeat was done, for the days the Week and Month views look back on. */
 function recordDone(r: Reminder, now: number): void {
   r.doneAt = [...(r.doneAt ?? []).filter((t) => t >= now - DONE_DAYS * 86_400_000), now];
+}
+
+/** Opened again after it was done: the day it was done keeps its card in the basket. */
+function reopen(r: Reminder, was: Reminder, now: number): void {
+  if (was.state === "done" && was.closedAt !== undefined) r.doneAt = [...(r.doneAt ?? []).filter((t) => t >= now - DONE_DAYS * 86_400_000), was.closedAt];
+  delete r.closedAt;
 }

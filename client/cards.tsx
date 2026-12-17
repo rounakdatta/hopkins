@@ -103,6 +103,9 @@ export function useTaskAction(id: string) {
   return { busy, run };
 }
 
+/** When a reminder can come back: the usual times, and a bill's own ("3 days before it's due"). */
+const laterOptions = (item: TodayItem, usual: TodayView["snoozeOptions"]) => (item.bill?.later ? [...usual, item.bill.later] : usual);
+
 /** The snooze times, as a row of choices. */
 function SnoozeChoices(props: { colors: Colors; options: TodayView["snoozeOptions"]; label: string; busy: boolean; onPick: (until: string) => void }) {
   return (
@@ -120,7 +123,7 @@ function SnoozeChoices(props: { colors: Colors; options: TodayView["snoozeOption
 function WaitingFaceView(props: { item: TodayItem; colors: Colors; busy: boolean; act: Act; snoozeOptions: TodayView["snoozeOptions"]; compact: boolean }) {
   const { item, colors } = props;
   const [snoozing, setSnoozing] = useState(false);
-  const meta = [`was due ${item.wasDue ?? item.when}`, item.source ? `from ${item.source}` : null].filter(Boolean).join(" · ");
+  const meta = item.bill?.line ?? [`was due ${item.wasDue ?? item.when}`, item.source ? `from ${item.source}` : null].filter(Boolean).join(" · ");
   return (
     <View style={{ gap: space.m, opacity: props.busy ? 0.5 : 1 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
@@ -141,7 +144,7 @@ function WaitingFaceView(props: { item: TodayItem; colors: Colors; busy: boolean
         <View style={{ paddingLeft: 34 }}>
           <SnoozeChoices
             colors={colors}
-            options={props.snoozeOptions}
+            options={laterOptions(item, props.snoozeOptions)}
             label="Snooze until"
             busy={props.busy}
             onPick={(until) => {
@@ -441,6 +444,7 @@ function ComingFaceView(props: { colors: Colors } & ({ kind: "reminder"; item: T
         )
       ) : (
         <>
+          {props.item.bill ? <Mark colors={colors} icon="ReceiptText" text={props.item.bill.line} /> : null}
           {props.item.ask ? null : repeatWithout(props.item.repeat, props.item.time) ? <Mark colors={colors} icon="Repeat" text={repeatWithout(props.item.repeat, props.item.time)!} /> : null}
           {props.item.ask ? (
             <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: space.s, rowGap: 2, paddingTop: 2 }}>
@@ -570,6 +574,8 @@ function PileFaceView(props: { card: PileCard; colors: Colors }) {
           <Mark colors={colors} icon="Repeat" tint={colors.accent} text={card.series.times.length > 1 ? `${card.repeat ?? "repeats"} · ${joinList(card.series.times)}` : (card.repeat ?? "repeats")} />
         ) : card.kind === "task" ? (
           <Mark colors={colors} icon="Sparkles" tint={colors.accent} text="hopkins will do this" />
+        ) : card.bill ? (
+          <Mark colors={colors} icon="ReceiptText" text={card.bill} />
         ) : repeatWithout(card.repeat, card.time) ? (
           <Mark colors={colors} icon="Repeat" text={repeatWithout(card.repeat, card.time)!} />
         ) : null}
@@ -614,12 +620,18 @@ export function ReminderDetails(props: { item: TodayItem; colors: Colors; busy: 
   const act = async (action: "done" | "drop" | "snooze", until?: string) => {
     if (await props.act(item.id, action, until)) props.onDone();
   };
-  const kicker = props.waiting ? `Was due ${item.wasDue ?? item.when}` : item.time ? `${item.day === "Today" ? "Today" : item.day} at ${item.time}` : item.when;
+  const { bill } = item;
+  const kicker = bill?.line ?? (props.waiting ? `Was due ${item.wasDue ?? item.when}` : item.time ? `${item.day === "Today" ? "Today" : item.day} at ${item.time}` : item.when);
+  const options = laterOptions(item, props.snoozeOptions);
   return (
     <>
       <DetailHead colors={colors} kicker={kicker} title={item.ask ? item.ask.question : item.text} />
       <View style={{ gap: 10 }}>
         {item.ask ? <Fact colors={colors} icon={item.ask.kind === "mood" ? "Smile" : "Repeat"}><Text style={factText(colors)}>A check-in: {item.text}</Text></Fact> : null}
+        {bill && !props.waiting ? <Fact colors={colors} icon="Clock"><Text style={factText(colors)}>Comes back {spokenAt(item.day, item.time, item.when)}</Text></Fact> : null}
+        {bill?.back ? <Fact colors={colors} icon="RotateCcw"><Text style={factText(colors)}>Back because {bill.back}.</Text></Fact> : null}
+        {bill?.about ? <Fact colors={colors} icon="ReceiptText"><Text style={factText(colors)}>{bill.about}</Text></Fact> : null}
+        {bill?.closes ? <Fact colors={colors} icon="Target"><Text style={factText(colors)}>{bill.closes}</Text></Fact> : null}
         {item.repeat ? <Fact colors={colors} icon="Repeat"><Text style={factText(colors)}>{item.repeat.charAt(0).toUpperCase() + item.repeat.slice(1)}</Text></Fact> : null}
         {item.source ? <Fact colors={colors} icon="MessageCircle"><Text style={factText(colors)}>From {item.source}</Text></Fact> : null}
         {item.important ? <Fact colors={colors} icon="Flag" tint={colors.statusWarning}><Text style={factText(colors)}>Important: it asks once more if you haven't opened it.</Text></Fact> : null}
@@ -650,12 +662,12 @@ export function ReminderDetails(props: { item: TodayItem; colors: Colors; busy: 
           {item.ask ? null : (
             <Button colors={colors} tone={props.waiting ? "primary" : "secondary"} icon="Check" label={item.repeat ? "Done for now" : "Done"} disabled={props.busy} onPress={() => void act("done")} />
           )}
-          {props.snoozeOptions.length ? (
+          {options.length ? (
             <Button colors={colors} tone="secondary" icon="Clock" label={props.waiting ? "Later" : "Move"} pressed={moving} disabled={props.busy} onPress={() => setMoving(!moving)} />
           ) : null}
           <Button colors={colors} tone="quiet" label={item.repeat ? "Stop repeating" : "Drop"} disabled={props.busy} onPress={() => void act("drop")} />
         </ChoiceRow>
-        {moving ? <SnoozeChoices colors={colors} options={props.snoozeOptions} label={props.waiting ? "Snooze until" : "Move to"} busy={props.busy} onPick={(until) => void act("snooze", until)} /> : null}
+        {moving ? <SnoozeChoices colors={colors} options={options} label={props.waiting ? "Snooze until" : "Move to"} busy={props.busy} onPick={(until) => void act("snooze", until)} /> : null}
       </View>
     </>
   );
