@@ -51,6 +51,7 @@ Tap a card to pick it up and see everything about it; a run's card can pause, nu
 - **Tools for your other agents.**
   - hopkins runs an MCP server on localhost, protected by a token in a file only you can read.
   - It adds a small stdio bridge to new Claude Code, Codex and OpenCode sessions, so they can set and change reminders. The bridge is a script hopkins writes into its data folder.
+  - Only the hopkins conversation's bridge carries the key that lets it answer, stop, pause or resume a run. Another agent that names the conversation is refused those.
 - **Tasks.** They start agents (tabs in the folder's workspace) with the provider, mode and folder in your settings. Those agents act with the permissions that mode grants, so choose a mode you trust for unattended work.
   - hopkins writes into a run only to carry it on: a note when it picks the run up again after a restart, a crash, a usage limit or a sign-in; one question when the run stops without its report; and your answers and nudges.
   - It archives a done task's run tabs a minute after the report reaches you, and finished runs after 14 days (both are settings). Paseo keeps them; nothing is deleted.

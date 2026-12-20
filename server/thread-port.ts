@@ -35,14 +35,16 @@ This conversation was just created. Introduce yourself to the user in two short 
 </hopkins:hello>`;
 
 const HELLO_UPDATED = `<hopkins:hello upgrade="1">
-hopkins was just updated, and this conversation takes over from the previous one (still in their history). In two or three short lines: a repeating reminder can now be a check-in that asks, answered with one tap (Yes / Not today) or a mood slider, and every answer is kept; a task that fails is tried again only when that could work. Only the message.
+hopkins was just updated, and this conversation takes over from the previous one (still in their history). Say so in one short line: their reminders, tasks and check-ins carry on as before. Only the message.
 </hopkins:hello>`;
 
 /**
  * The conversation's instructions and tool permissions are fixed when it is created, so a release
  * that changes them replaces older conversations (they stay in history). Bump it when they change.
+ * 3: its hopkins entry carries the key that makes it the conversation (an older one is refused
+ * what only the user may do, so it has to be replaced).
  */
-export const THREAD_VERSION = 2;
+export const THREAD_VERSION = 3;
 
 export class PaseoThreadPort implements ThreadPort {
   private creating: Promise<string> | null = null;
