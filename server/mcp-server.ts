@@ -52,8 +52,15 @@ export const MCP_SERVER_NAME = "hopkins";
 /**
  * The hopkins conversation is given its bridge when it is created, before it has an id,
  * so it is addressed by this marker and resolved to its id on each call.
+ *
+ * The marker, like every agent id, is public: any process that can run the bridge can name
+ * it. What makes a caller the conversation is the key its own entry carries, in the bridge's
+ * environment (an argument would show in ps). Without it, a caller naming the conversation
+ * is an unknown agent, refused whatever only the user may do. Like the token, the key can
+ * still be read by a process running as the user: this stops a name being enough, not that.
  */
 export const THREAD_AGENT_MARKER = "hopkins-thread";
+export const THREAD_KEY_ENV = "HOPKINS_THREAD_KEY";
 
 export const SERVER_INSTRUCTIONS =
   "hopkins keeps the user's reminders and brings each one back in the Paseo app when it is due. " +
@@ -63,6 +70,7 @@ export const SERVER_INSTRUCTIONS =
 
 export const BRIDGE_FILE = "mcp-bridge.mjs";
 const TOKEN_FILE = "mcp-token";
+const THREAD_KEY_FILE = "mcp-thread-key";
 const PORT_FILE = "mcp-port";
 
 /** The bridge an agent's MCP client runs: stdin/stdout JSON-RPC lines ⇄ hopkins's local server. */
@@ -75,6 +83,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const agent = process.argv[2] ?? "";
+const threadKey = process.env.${THREAD_KEY_ENV} ?? "";
 const read = (name) => fs.readFileSync(path.join(dir, name), "utf8").trim();
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 readline.createInterface({ input: process.stdin }).on("line", async (line) => {
@@ -89,7 +98,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   try {
     const res = await fetch("http://127.0.0.1:" + read("${PORT_FILE}") + "/mcp", {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer " + read("${TOKEN_FILE}"), "x-hopkins-agent": agent },
+      headers: { "content-type": "application/json", authorization: "Bearer " + read("${TOKEN_FILE}"), "x-hopkins-agent": agent, ...(threadKey ? { "x-hopkins-thread-key": threadKey } : {}) },
       body: line,
     });
     if (res.status === 202) return;
@@ -107,6 +116,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
 export class HopkinsMcpServer {
   private server: http.Server | null = null;
   private token = randomBytes(24).toString("base64url");
+  private threadKey = randomBytes(24).toString("base64url");
   private readonly agents = new Map<string, AgentInfo>();
   port = 0;
 
@@ -125,18 +135,16 @@ export class HopkinsMcpServer {
     fs.renameSync(tmp, file);
   }
 
-  /** The token is kept across restarts so a running bridge keeps authenticating. */
-  private loadOrCreateToken(): void {
+  /** The token and the conversation's key are kept across restarts, so a running bridge keeps working. */
+  private loadOrCreate(name: string, fresh: string): string {
     try {
-      const existing = fs.readFileSync(path.join(this.dataDir, TOKEN_FILE), "utf8").trim();
-      if (existing.length >= 32) {
-        this.token = existing;
-        return;
-      }
+      const existing = fs.readFileSync(path.join(this.dataDir, name), "utf8").trim();
+      if (existing.length >= 32) return existing;
     } catch {
       // first start
     }
-    this.writePrivate(TOKEN_FILE, this.token);
+    this.writePrivate(name, fresh);
+    return fresh;
   }
 
   get ready(): boolean {
@@ -145,7 +153,8 @@ export class HopkinsMcpServer {
 
   async start(): Promise<void> {
     fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
-    this.loadOrCreateToken();
+    this.token = this.loadOrCreate(TOKEN_FILE, this.token);
+    this.threadKey = this.loadOrCreate(THREAD_KEY_FILE, this.threadKey);
     this.writePrivate(BRIDGE_FILE, BRIDGE_SOURCE);
     const server = http.createServer((req, res) => {
       void this.handle(req, res).catch((err) => {
@@ -178,21 +187,35 @@ export class HopkinsMcpServer {
     }
   }
 
-  /** The `mcpServers` entry for one agent session: the bridge, run by the daemon's own Node. */
-  configFor(agentId: string): { type: "stdio"; command: string; args: string[]; alwaysLoad: boolean } {
-    return { type: "stdio", command: process.execPath, args: [path.join(this.dataDir, BRIDGE_FILE), agentId], alwaysLoad: true };
+  /**
+   * The `mcpServers` entry for one agent session: the bridge, run by the daemon's own Node.
+   * Only the conversation's entry carries its key (Paseo hands it to the provider over stdin).
+   */
+  configFor(agentId: string): { type: "stdio"; command: string; args: string[]; env?: Record<string, string>; alwaysLoad: boolean } {
+    const entry = { type: "stdio" as const, command: process.execPath, args: [path.join(this.dataDir, BRIDGE_FILE), agentId], alwaysLoad: true };
+    return agentId === THREAD_AGENT_MARKER ? { ...entry, env: { [THREAD_KEY_ENV]: this.threadKey } } : entry;
   }
 
-  /** The HTTP endpoint behind the bridge (for tests). */
+  /** The HTTP endpoint behind the bridge, with the headers that agent's bridge sends (for tests). */
   endpointFor(agentId: string): { url: string; headers: Record<string, string> } {
-    return { url: `http://127.0.0.1:${this.port}/mcp`, headers: { Authorization: `Bearer ${this.token}`, "X-Hopkins-Agent": agentId } };
+    const headers: Record<string, string> = { Authorization: `Bearer ${this.token}`, "X-Hopkins-Agent": agentId };
+    if (agentId === THREAD_AGENT_MARKER) headers["X-Hopkins-Thread-Key"] = this.threadKey;
+    return { url: `http://127.0.0.1:${this.port}/mcp`, headers };
   }
 
   private authorised(req: http.IncomingMessage): boolean {
-    const header = req.headers.authorization ?? "";
-    const expected = Buffer.from(`Bearer ${this.token}`);
-    const given = Buffer.from(header);
-    return given.length === expected.length && timingSafeEqual(given, expected);
+    return matches(req.headers.authorization, `Bearer ${this.token}`);
+  }
+
+  /**
+   * Who is asking. An agent's own name is taken as given (it only labels what that agent sets),
+   * but naming the conversation, by its marker or its id, counts only with its key.
+   */
+  private callerOf(req: http.IncomingMessage): string {
+    const thread = this.threadId();
+    if (matches(req.headers["x-hopkins-thread-key"], this.threadKey)) return thread ?? THREAD_AGENT_MARKER;
+    const named = String(req.headers["x-hopkins-agent"] ?? "");
+    return named === THREAD_AGENT_MARKER || (thread !== null && named === thread) ? "" : named;
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -221,8 +244,7 @@ export class HopkinsMcpServer {
       sendJson(res, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
       return;
     }
-    const header = String(req.headers["x-hopkins-agent"] ?? "");
-    const agentId = header === THREAD_AGENT_MARKER ? (this.threadId() ?? header) : header;
+    const agentId = this.callerOf(req);
     if (Array.isArray(message)) {
       const responses = (await Promise.all(message.map((m) => this.dispatch(m as JsonRpcMessage, agentId)))).filter(
         (r): r is JsonRpcResponse => r !== null,
@@ -320,6 +342,14 @@ function toInputSchema(schema: z.ZodType): Record<string, unknown> {
   const json = z.toJSONSchema(schema, { target: "draft-2020-12", unrepresentable: "any" }) as Record<string, unknown>;
   delete json.$schema;
   return json;
+}
+
+/** A header equal to the secret, compared in constant time. */
+function matches(header: string | string[] | undefined, secret: string): boolean {
+  if (typeof header !== "string") return false;
+  const given = Buffer.from(header);
+  const expected = Buffer.from(secret);
+  return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
 function readBody(req: http.IncomingMessage): Promise<string | null> {

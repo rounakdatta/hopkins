@@ -283,6 +283,21 @@ describe("8. an older hopkins conversation is replaced by one that knows this re
     expect(env.store.threadAgentId()).toBe("thread-2");
   });
 
+  it("replaces one made by 0.6.0, whose entry has no key, with one whose entry carries it", async () => {
+    const { PaseoThreadPort, THREAD_VERSION } = await import("../server/thread-port");
+    const { THREAD_KEY_ENV } = await import("../server/mcp-server");
+    expect(THREAD_VERSION).toBe(3);
+    const env = setup();
+    env.store.setThreadAgentId("thread-1");
+    const f = fakeApi(2);
+    const port = new PaseoThreadPort({ api: f.api, daemon: null } as never, env.store, env.config, silentLogger);
+    port.threadMcpServer = async () => ({ type: "stdio", command: "node", args: ["mcp-bridge.mjs", "hopkins-thread"], env: { [THREAD_KEY_ENV]: "k".repeat(32) }, alwaysLoad: true });
+    await expect(port.ensureThread()).resolves.toBe("thread-2");
+    expect(f.archived).toEqual(["thread-1"]);
+    const created = f.created[0] as unknown as { config: { mcpServers: { hopkins: { env: Record<string, string> } } } };
+    expect(created.config.mcpServers.hopkins.env[THREAD_KEY_ENV]).toBe("k".repeat(32));
+  });
+
   it("keeps a conversation made by this release", async () => {
     const { PaseoThreadPort, THREAD_VERSION } = await import("../server/thread-port");
     const env = setup();
