@@ -40,7 +40,7 @@ hopkins was just updated, and this conversation takes over from the previous one
 </hopkins:hello>`;
 
 const HELLO_TAKEOVER = `<hopkins:hello takeover="1">
-hopkins's key for this conversation was reset, so this conversation takes over from the previous one (still in their history). Say so in one short line: their reminders, tasks and check-ins carry on as before. Only the message.
+hopkins had to set its conversation up again, so this one takes over from the previous one (still in their history). Say so in one short line: their reminders, tasks and check-ins carry on as before. Only the message.
 </hopkins:hello>`;
 
 /**
