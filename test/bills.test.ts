@@ -1150,6 +1150,18 @@ describe("days and statuses of their own", () => {
     expect(w.view().bills).toMatchObject({ summary: "nothing to pay · next statement Sat 6 Feb", rows: [{ id: "crane" }, { id: kestrel().id, line: "Paid ₹4,250 on Wed 20 Jan" }] });
   });
 
+  it("changed, never read an earlier answer by a meaning they have taken away", async () => {
+    const w = world("2027-01-20 10:00", { billRules: rules({ statuses: new Map([["settled", "pay"], ["due", "list"], ["cleared", "done"]]) }) });
+    w.feed.bills = [kestrel({ status: "settled" }), heron()];
+    await w.until("2027-01-20 10:05");
+    expect(w.needsYou()).toEqual(["pay the Kestrel card bill"]);
+    w.setConfig({ billRules: rules({ statuses: new Map([["cleared", "done"]]) }) }); // the feed still sends both, so it is refused
+    await w.until("2027-01-20 12:00");
+    // Neither as the six mean them: "settled" closes nothing, and "due" makes no reminder.
+    expect(w.needsYou()).toEqual(["pay the Kestrel card bill"]);
+    expect(w.said).toHaveLength(1);
+  });
+
   it("refuse whole a feed with a status they gave no meaning, and never say what it was", async () => {
     const w = world("2027-01-06 10:00", { billRules: rules({ statuses: new Map([["open", "pay"], ["cleared", "done"]]) }) });
     w.feed.bills = [kestrel({ status: "open" })];

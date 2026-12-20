@@ -117,8 +117,9 @@ export class Bills {
     const paid: Bill[] = [];
     for (const bill of feed.bills) {
       if (going && !going.has(reminderIdOf(bill))) continue;
-      // A status the settings have dropped since this was read means nothing, but for the six: it is left as it is.
-      const meaning = meaningOf(bill, cfg);
+      // This answer may be one read before the settings changed: a status they have dropped since means
+      // nothing here, not even one of the six (their usual meaning is only for a bill kept from it).
+      const meaning = cfg.billRules.statuses.get(bill.status);
       if (meaning === "pay" || meaning === "check") this.owed(bill, feed, now);
       else if ((meaning === "done" || meaning === "dropped") && this.over(bill, meaning)) paid.push(bill);
     }
