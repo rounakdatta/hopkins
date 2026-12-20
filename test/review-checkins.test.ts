@@ -6,6 +6,7 @@ import type { Config } from "../server/config";
 import { DeliveryQueue, type FinishResult } from "../server/delivery";
 import type { Llm } from "../server/llm";
 import { silentLogger } from "../server/log";
+import { THREAD_KEY_ENV, threadKeyId } from "../server/mcp-server";
 import { Retries } from "../server/retry";
 import { Scheduler } from "../server/scheduler";
 import { parseReport, TaskRunner, Tasks, type TaskPort } from "../server/tasks";
@@ -233,7 +234,7 @@ describe("12. the shortest gap is counted from when the decision is made", () =>
 });
 
 describe("8. an older hopkins conversation is replaced by one that knows this release", () => {
-  function fakeApi(version: number) {
+  function fakeApi(version: number, keyId?: string, labelled = false) {
     const oldFolder = `${tmpDir()}/thread`;
     const archived: string[] = [];
     const opened: string[] = [];
@@ -242,13 +243,13 @@ describe("8. an older hopkins conversation is replaced by one that knows this re
     const api = {
       agents: {
         ref: (id: string) => ({
-          refresh: () => Promise.resolve({ agent: { id, cwd: oldFolder, metadata: { "hopkins.thread": { version } } } }),
+          refresh: () => Promise.resolve({ agent: { id, cwd: oldFolder, metadata: { "hopkins.thread": { version, ...(keyId ? { keyId } : {}) } } } }),
           archive: () => {
             archived.push(id);
             return Promise.resolve({});
           },
         }),
-        list: () => Promise.resolve({ entries: [] }),
+        list: () => Promise.resolve({ entries: labelled ? [{ agent: { id: "thread-1", labels: { "hopkins.role": "thread" } } }] : [] }),
       },
       workspaces: {
         open: (cwd: string) => {
@@ -281,6 +282,78 @@ describe("8. an older hopkins conversation is replaced by one that knows this re
     expect(f.created[0]!.metadata["hopkins.thread"]!.version).toBe(THREAD_VERSION);
     expect(f.hellos[0]).toMatch(/upgrade="1"/);
     expect(env.store.threadAgentId()).toBe("thread-2");
+  });
+
+  it("replaces one made by 0.6.0, whose entry has no key, with one whose entry carries it", async () => {
+    const { PaseoThreadPort, THREAD_VERSION } = await import("../server/thread-port");
+    expect(THREAD_VERSION).toBe(3);
+    const env = setup();
+    env.store.setThreadAgentId("thread-1");
+    const f = fakeApi(2);
+    const port = new PaseoThreadPort({ api: f.api, daemon: null } as never, env.store, env.config, silentLogger);
+    port.threadMcpServer = async () => ({ type: "stdio", command: "node", args: ["mcp-bridge.mjs", "hopkins-thread"], env: { [THREAD_KEY_ENV]: "k".repeat(32) }, alwaysLoad: true });
+    await expect(port.ensureThread()).resolves.toBe("thread-2");
+    expect(f.archived).toEqual(["thread-1"]);
+    const created = f.created[0] as unknown as { config: { mcpServers: { hopkins: { env: Record<string, string> } } }; metadata: Record<string, { keyId?: string }> };
+    expect(created.config.mcpServers.hopkins.env[THREAD_KEY_ENV]).toBe("k".repeat(32));
+    expect(created.metadata["hopkins.thread"]!.keyId).toBe(threadKeyId("k".repeat(32)));
+  });
+
+  // The key is in the conversation's saved entry, which nothing can change: if the tools server's key
+  // is not the one it was made with (the key file was lost, or the data folder was reset), it would be
+  // refused what only the user may do for good. So it is replaced, as an older release's is.
+  describe("with a key the tools server no longer holds", () => {
+    const keyed = (port: { threadMcpServer: unknown }, key: string) => {
+      port.threadMcpServer = async () => ({ type: "stdio", command: "node", args: ["mcp-bridge.mjs", "hopkins-thread"], env: { [THREAD_KEY_ENV]: key }, alwaysLoad: true });
+    };
+
+    it("is replaced, and the new one is made with the current key", async () => {
+      const { PaseoThreadPort } = await import("../server/thread-port");
+      const env = setup();
+      env.store.setThreadAgentId("thread-1");
+      const f = fakeApi(3, threadKeyId("o".repeat(32)));
+      const port = new PaseoThreadPort({ api: f.api, daemon: null } as never, env.store, env.config, silentLogger);
+      keyed(port, "n".repeat(32));
+      await expect(port.ensureThread()).resolves.toBe("thread-2");
+      expect(f.archived).toEqual(["thread-1"]);
+      expect(f.created[0]!.metadata["hopkins.thread"]).toEqual({ version: 3, keyId: threadKeyId("n".repeat(32)) });
+      expect(f.hellos[0]).toMatch(/takeover="1"/); // not "hopkins was just updated": nothing was
+    });
+
+    it("is replaced when it is found by its label too (the data folder was reset)", async () => {
+      const { PaseoThreadPort } = await import("../server/thread-port");
+      const env = setup();
+      const f = fakeApi(3, threadKeyId("o".repeat(32)), true);
+      const port = new PaseoThreadPort({ api: f.api, daemon: null } as never, env.store, env.config, silentLogger);
+      keyed(port, "n".repeat(32));
+      await expect(port.ensureThread()).resolves.toBe("thread-2");
+      expect(f.archived).toEqual(["thread-1"]);
+      expect(env.store.threadAgentId()).toBe("thread-2");
+    });
+
+    it("is kept when its key is the current one, found either way", async () => {
+      const { PaseoThreadPort } = await import("../server/thread-port");
+      for (const labelled of [false, true]) {
+        const env = setup();
+        if (!labelled) env.store.setThreadAgentId("thread-1");
+        const f = fakeApi(3, threadKeyId("n".repeat(32)), labelled);
+        const port = new PaseoThreadPort({ api: f.api, daemon: null } as never, env.store, env.config, silentLogger);
+        keyed(port, "n".repeat(32));
+        await expect(port.ensureThread()).resolves.toBe("thread-1");
+        expect(f.archived).toEqual([]);
+      }
+    });
+
+    it("is kept while the tools server is not up, since its key is not known then", async () => {
+      const { PaseoThreadPort } = await import("../server/thread-port");
+      const env = setup();
+      env.store.setThreadAgentId("thread-1");
+      const f = fakeApi(3, threadKeyId("o".repeat(32)));
+      const port = new PaseoThreadPort({ api: f.api, daemon: null } as never, env.store, env.config, silentLogger);
+      port.threadMcpServer = async () => null;
+      await expect(port.ensureThread()).resolves.toBe("thread-1");
+      expect(f.archived).toEqual([]);
+    });
   });
 
   it("keeps a conversation made by this release", async () => {

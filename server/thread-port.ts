@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { Config } from "./config";
+import { THREAD_KEY_ENV, threadKeyId } from "./mcp-server";
 import type { FinishResult, ThreadPort, ThreadStatus } from "./delivery";
 import type { TimelineReader } from "./noticing";
 import { errorText, type Logger } from "./log";
@@ -35,14 +36,20 @@ This conversation was just created. Introduce yourself to the user in two short 
 </hopkins:hello>`;
 
 const HELLO_UPDATED = `<hopkins:hello upgrade="1">
-hopkins was just updated, and this conversation takes over from the previous one (still in their history). In two or three short lines: a repeating reminder can now be a check-in that asks, answered with one tap (Yes / Not today) or a mood slider, and every answer is kept; a task that fails is tried again only when that could work. Only the message.
+hopkins was just updated, and this conversation takes over from the previous one (still in their history). Say so in one short line: their reminders, tasks and check-ins carry on as before. Only the message.
+</hopkins:hello>`;
+
+const HELLO_TAKEOVER = `<hopkins:hello takeover="1">
+hopkins had to set its conversation up again, so this one takes over from the previous one (still in their history). Say so in one short line: their reminders, tasks and check-ins carry on as before. Only the message.
 </hopkins:hello>`;
 
 /**
  * The conversation's instructions and tool permissions are fixed when it is created, so a release
  * that changes them replaces older conversations (they stay in history). Bump it when they change.
+ * 3: its hopkins entry carries the key that makes it the conversation (an older one is refused
+ * what only the user may do, so it has to be replaced).
  */
-export const THREAD_VERSION = 2;
+export const THREAD_VERSION = 3;
 
 export class PaseoThreadPort implements ThreadPort {
   private creating: Promise<string> | null = null;
@@ -85,32 +92,51 @@ export class PaseoThreadPort implements ThreadPort {
     const api = this.api();
     const known = this.store.threadAgentId();
     if (known) {
-      // Errors and timeouts propagate (the delivery retries); only a definite "no such agent" means gone.
-      const found = await withTimeout(api.agents.ref(known).refresh(), 15_000, "looking up the conversation");
-      const agent = found?.agent as (AgentLike & { cwd?: string | null; metadata?: Record<string, unknown> | null }) | undefined;
-      if (agent) {
-        const meta = agent.metadata?.["hopkins.thread"] as { version?: unknown } | undefined;
-        const version = typeof meta?.version === "number" ? meta.version : 1;
-        if (version >= THREAD_VERSION) return known; // archived is fine: sending revives it
-        // Made by an older release: it lacks this one's instructions and tools. A new one takes over,
-        // in the same folder, so it stays where they look for it.
-        await this.abandon(known, "the hopkins conversation is from an older release; starting the updated one");
-        this.creating ??= this.create(api, known, agent.cwd ?? null, true).finally(() => {
-          this.creating = null;
-        });
-        return this.creating;
-      }
+      const kept = await this.keepOrReplace(api, known);
+      if (kept) return kept;
     }
     const labelled = await this.findByLabel(api);
     if (labelled && labelled !== this.abandoned) {
       this.store.setThreadAgentId(labelled);
       this.store.save();
-      return labelled;
+      const kept = await this.keepOrReplace(api, labelled);
+      if (kept) return kept;
     }
     this.creating ??= this.create(api, known ?? this.abandoned).finally(() => {
       this.creating = null;
     });
     return this.creating;
+  }
+
+  /**
+   * The conversation, if it can carry on; else the one that takes over from it; null if it is gone.
+   * It carries on if this release made it, with the key the tools server holds now. The key is in
+   * its saved entry, so one made before the key was lost (or with none) never gets it back.
+   */
+  private async keepOrReplace(api: PaseoApi, id: string): Promise<string | null> {
+    // Errors and timeouts propagate (the delivery retries); only a definite "no such agent" means gone.
+    const found = await withTimeout(api.agents.ref(id).refresh(), 15_000, "looking up the conversation");
+    const agent = found?.agent as (AgentLike & { cwd?: string | null; metadata?: Record<string, unknown> | null }) | undefined;
+    if (!agent) return null;
+    const meta = agent.metadata?.["hopkins.thread"] as { version?: unknown; keyId?: unknown } | undefined;
+    const version = typeof meta?.version === "number" ? meta.version : 1;
+    const keyId = await this.keyId();
+    const sameKey = keyId === null || meta?.keyId === keyId; // unknown while the tools server is down: keep it
+    if (version >= THREAD_VERSION && sameKey) return id; // archived is fine: sending revives it
+    // Made by an older release, or with a key the tools server no longer holds: it lacks this one's
+    // instructions, tools or key. A new one takes over, in the same folder, so it stays where they look for it.
+    await this.abandon(id, version < THREAD_VERSION ? "the hopkins conversation is from an older release; starting the updated one" : "the hopkins conversation has an old key; starting one with the current key");
+    this.creating ??= this.create(api, id, agent.cwd ?? null, version < THREAD_VERSION ? HELLO_UPDATED : HELLO_TAKEOVER).finally(() => {
+      this.creating = null;
+    });
+    return this.creating;
+  }
+
+  /** Which key the conversation's entry carries now (null while the tools server is not up). */
+  private async keyId(): Promise<string | null> {
+    const mcp = this.threadMcpServer ? await this.threadMcpServer() : null;
+    const key = (mcp?.env as Record<string, string> | undefined)?.[THREAD_KEY_ENV];
+    return key ? threadKeyId(key) : null;
   }
 
   private async findByLabel(api: PaseoApi): Promise<string | null> {
@@ -122,12 +148,13 @@ export class PaseoThreadPort implements ThreadPort {
     return null;
   }
 
-  private async create(api: PaseoApi, previous: string | null, folder: string | null = null, updated = false): Promise<string> {
+  private async create(api: PaseoApi, previous: string | null, folder: string | null = null, hello = HELLO): Promise<string> {
     const cfg = this.config();
     const cwd = folder ?? cfg.threadCwd;
     fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
     // The pre-approval must name a server in the same request, so the bridge is part of the conversation's config.
     const mcp = this.threadMcpServer ? await this.threadMcpServer() : null;
+    const key = (mcp?.env as Record<string, string> | undefined)?.[THREAD_KEY_ENV];
     const access = mcp
       ? { mcpServers: { hopkins: mcp }, toolPolicy: { preapproved: this.toolNames.map((tool) => ({ kind: "mcp", server: "hopkins", tool })) } }
       : {};
@@ -135,7 +162,7 @@ export class PaseoThreadPort implements ThreadPort {
       cwd,
       title: THREAD_TITLE,
       labels: { [THREAD_LABEL]: "thread" },
-      metadata: { "hopkins.thread": { version: THREAD_VERSION } },
+      metadata: { "hopkins.thread": { version: THREAD_VERSION, ...(key ? { keyId: threadKeyId(key) } : {}) } },
       config: {
         provider: cfg.threadModel,
         modeId: cfg.threadMode,
@@ -164,7 +191,7 @@ export class PaseoThreadPort implements ThreadPort {
     this.store.event("thread-created", { agent: handle.id });
     this.log.info("created the hopkins conversation", { agent: handle.id });
     try {
-      await handle.run(updated ? HELLO_UPDATED : HELLO, { timeoutMs: 120_000 });
+      await handle.run(hello, { timeoutMs: 120_000 });
     } catch (err) {
       this.log.warn("the hello message failed", { error: errorText(err) });
     }

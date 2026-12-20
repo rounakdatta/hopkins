@@ -36,6 +36,7 @@ Today screen           a desk: the table (what needs you, what's coming, Noticed
 
 - **Every agent gets four tools:** `hopkins_remind`, `hopkins_reminders`, `hopkins_change_reminder` and `hopkins_close_reminder`. They work from personal and work agents alike. A folder you mark as work tags its reminders `work`.
   - They are served by a small MCP server hopkins runs on localhost. Each Claude, Codex or OpenCode session reaches it through a tiny stdio bridge added as the session opens. No secret goes on a command line, and open sessions keep working across plugin restarts.
+  - Only the hopkins conversation can answer, stop, pause or resume a run. Naming it proves nothing, since its name and id are public: its own bridge carries a key, in its environment, that no other agent's bridge has.
   - Paseo's own tool injection is off by default, and turning it on would hand every agent Paseo's whole toolset. hopkins's server needs neither.
 - **Reminder lifecycles run in code, not in the model.** That covers due times, repeats, snoozes and catch-up. The model only turns your words into a structured call, and a due reminder into a sentence.
 - **Repeats keep their wall-clock time across daylight-saving changes.** They can be daily, weekly, every N weeks, monthly on a date, the first or last weekday of the month, or yearly, with an optional end date or count.
