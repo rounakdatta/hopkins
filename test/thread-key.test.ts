@@ -195,7 +195,7 @@ describe("hopkins itself hands the key out", () => {
     const archived: string[] = [];
     const paseo = {
       agents: {
-        list: async () => ({ entries: [] }),
+        list: async () => ({ entries: [...agents.keys()].filter((id) => !archived.includes(id)).map((id) => ({ agent: { id, labels: { "hopkins.role": "thread" } } })) }),
         ref: (id: string) => ({
           refresh: async () => {
             const made = agents.get(id);
@@ -267,6 +267,46 @@ describe("hopkins itself hands the key out", () => {
     } finally {
       app.stop();
     }
+  });
+
+  // From the review: a key that stays the same never replaces the conversation, and one made while the
+  // tools server was down (no key, no tools) is replaced once it is up, then kept.
+  const settle = () => new Promise((r) => setTimeout(r, 1500));
+
+  it("keeps the conversation across restarts with the same key", async () => {
+    noRealPaseo();
+    const dataDir = tmpDir();
+    const p = fakePaseo();
+    for (let i = 0; i < 3; i++) {
+      const app = startApp(dataDir, p.paseo);
+      await app.open(AGENT);
+      await vi.waitFor(() => expect(p.agents.size).toBe(1), 10_000);
+      await settle();
+      app.stop();
+    }
+    expect([p.agents.size, p.archived]).toEqual([1, []]);
+  });
+
+  it("replaces a conversation made while the tools server was down once it is up, then keeps it", async () => {
+    noRealPaseo();
+    const dataDir = tmpDir();
+    fs.mkdirSync(path.join(dataDir, BRIDGE_FILE, "x"), { recursive: true }); // writing the bridge fails, so the tools server does not start
+    const p = fakePaseo();
+    const first = startApp(dataDir, p.paseo);
+    await first.open(AGENT);
+    await vi.waitFor(() => expect(p.agents.size).toBe(1), 10_000);
+    await settle();
+    first.stop();
+    expect(p.made(0)[1].config.mcpServers).toBeUndefined(); // no tools, and so no key
+    fs.rmSync(path.join(dataDir, BRIDGE_FILE), { recursive: true });
+    for (let i = 0; i < 2; i++) {
+      const app = startApp(dataDir, p.paseo);
+      await app.open(AGENT);
+      await vi.waitFor(() => expect(p.agents.size).toBe(2), 10_000);
+      await settle();
+      app.stop();
+    }
+    expect([p.agents.size, p.archived]).toEqual([2, [p.made(0)[0]]]);
   });
 
   it("makes a new conversation when the key the old one was made with is lost, and the old one gets nothing more than any agent", async () => {

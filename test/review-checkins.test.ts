@@ -317,6 +317,7 @@ describe("8. an older hopkins conversation is replaced by one that knows this re
       await expect(port.ensureThread()).resolves.toBe("thread-2");
       expect(f.archived).toEqual(["thread-1"]);
       expect(f.created[0]!.metadata["hopkins.thread"]).toEqual({ version: 3, keyId: threadKeyId("n".repeat(32)) });
+      expect(f.hellos[0]).toMatch(/takeover="1"/); // not "hopkins was just updated": nothing was
     });
 
     it("is replaced when it is found by its label too (the data folder was reset)", async () => {

@@ -39,6 +39,10 @@ const HELLO_UPDATED = `<hopkins:hello upgrade="1">
 hopkins was just updated, and this conversation takes over from the previous one (still in their history). Say so in one short line: their reminders, tasks and check-ins carry on as before. Only the message.
 </hopkins:hello>`;
 
+const HELLO_TAKEOVER = `<hopkins:hello takeover="1">
+hopkins's key for this conversation was reset, so this conversation takes over from the previous one (still in their history). Say so in one short line: their reminders, tasks and check-ins carry on as before. Only the message.
+</hopkins:hello>`;
+
 /**
  * The conversation's instructions and tool permissions are fixed when it is created, so a release
  * that changes them replaces older conversations (they stay in history). Bump it when they change.
@@ -122,7 +126,7 @@ export class PaseoThreadPort implements ThreadPort {
     // Made by an older release, or with a key the tools server no longer holds: it lacks this one's
     // instructions, tools or key. A new one takes over, in the same folder, so it stays where they look for it.
     await this.abandon(id, version < THREAD_VERSION ? "the hopkins conversation is from an older release; starting the updated one" : "the hopkins conversation has an old key; starting one with the current key");
-    this.creating ??= this.create(api, id, agent.cwd ?? null, true).finally(() => {
+    this.creating ??= this.create(api, id, agent.cwd ?? null, version < THREAD_VERSION ? HELLO_UPDATED : HELLO_TAKEOVER).finally(() => {
       this.creating = null;
     });
     return this.creating;
@@ -144,7 +148,7 @@ export class PaseoThreadPort implements ThreadPort {
     return null;
   }
 
-  private async create(api: PaseoApi, previous: string | null, folder: string | null = null, updated = false): Promise<string> {
+  private async create(api: PaseoApi, previous: string | null, folder: string | null = null, hello = HELLO): Promise<string> {
     const cfg = this.config();
     const cwd = folder ?? cfg.threadCwd;
     fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -187,7 +191,7 @@ export class PaseoThreadPort implements ThreadPort {
     this.store.event("thread-created", { agent: handle.id });
     this.log.info("created the hopkins conversation", { agent: handle.id });
     try {
-      await handle.run(updated ? HELLO_UPDATED : HELLO, { timeoutMs: 120_000 });
+      await handle.run(hello, { timeoutMs: 120_000 });
     } catch (err) {
       this.log.warn("the hello message failed", { error: errorText(err) });
     }
