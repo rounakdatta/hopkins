@@ -105,7 +105,7 @@ When a reminder arrives, reply in the hopkins conversation with "done", "snooze 
 
 **Reminders that stop by themselves.** The rule is made concrete when you set it: what to look at, when each day, and how many days in a row. Each day's check is read-only and answers yes, no or "could not tell"; a day it could not tell neither breaks nor extends the streak, and a second check on the same day replaces the first. You hear about it when it stops, or if it could not check for three days running; never on an ordinary day.
 
-**Bills.** hopkins can read your bills from a **feed**: an address of yours that lists them as JSON and says which are paid (a script over your bank's data, a finance app's API; the format is in [docs/bills.md](docs/bills.md)). Each one to pay is a reminder with its amount and day on it: *pay the Kestrel card bill · ₹4,250 · due Thursday*. It goes out when the bill arrives, comes back three days before it is due, the day before, on the day and each day it is late, and stays under **Needs you** until the payment shows, when it closes by itself. Mark one done that never shows as paid, and it comes back once to say so. A feed that stops answering closes nothing, and Today says so. No model takes part: what the feed does not say is never guessed.
+**Bills.** hopkins can read your bills from a **feed**: an address of yours that lists them as JSON and says which are paid (a script over your bank's data, a finance app's API; the format is in [docs/bills.md](docs/bills.md)). Each one to pay is a reminder with its amount and day on it: *pay the Kestrel card bill · ₹4,250 · due Thursday*. It goes out when the bill arrives, comes back three days before it is due, the day before, on the day and each day it is late (the days are settings), and stays under **Needs you** until the payment shows, when it closes by itself. What each status in the feed means is a setting too, so a feed can keep its own words. Mark one done that never shows as paid, and it comes back once to say so. A feed that stops answering closes nothing, and Today says so. No model takes part: what the feed does not say is never guessed.
 
 ## Settings
 
@@ -129,6 +129,9 @@ When a reminder arrives, reply in the hopkins conversation with "done", "snooze 
 | Close done runs' tabs | on, 1 minute after the report reaches you | archived in Paseo, never deleted; Runs and History still open them. Runs that need you, didn't work, or that you typed into stay open |
 | Archive finished runs | after 14 days | archived in Paseo, never deleted; Runs still opens them |
 | Bills feed | none | an address that lists your bills ([docs/bills.md](docs/bills.md)), asked every 15 minutes |
+| Bills come back | 3, 1 and 0 days before they're due, and each day late | in the morning; a bill also goes out when it arrives |
+| Bills important from | the day before | one more ping if unseen, and from then on Later never sleeps through a call |
+| Bill statuses | the six in [docs/bills.md](docs/bills.md) | what each status the feed sends means: `pay`, `check`, `list`, `done` or `dropped`; a feed that sends any other is refused |
 | Check model | the task model | the daily checks behind "until" reminders (a lighter model is plenty) |
 | Paused | off | hold deliveries; they arrive when resumed |
 

@@ -3,7 +3,9 @@
 // is never quietly left out.
 
 import { z } from "zod";
+import { BILL_STATUSES, type BillMeaning } from "../shared/settings";
 import { parseLocalIso } from "../shared/time";
+import type { BillRules, Config } from "./config";
 
 /** A calendar day, "2027-01-26", or "" for none. */
 const DaySchema = z
@@ -23,15 +25,8 @@ export const BillSchema = z.object({
   id: z.string().min(1),
   /** As it reads in "pay the … bill". */
   name: z.string().min(1).max(100),
-  /**
-   * - upcoming: no statement yet; `amount` is what it stands at
-   * - due: to pay
-   * - unseen: its statement should have come by now and has not; `amount` is an estimate, or 0
-   * - paid
-   * - settled: nothing to pay
-   * - carried: never seen paid, and now part of the next bill
-   */
-  status: z.enum(["upcoming", "due", "unseen", "paid", "settled", "carried"]),
+  /** What it means is the settings' (meaningOf). By default one of six: upcoming, due, unseen, paid, settled, carried. */
+  status: z.string().min(1),
   amount: z.number(),
   /** What is still to pay of it. */
   left: z.number(),
@@ -42,24 +37,44 @@ export const BillSchema = z.object({
 });
 export type Bill = z.infer<typeof BillSchema>;
 
-const FeedSchema = z.object({
-  /** When the feed last read the bills, and up to when it has seen payments. */
-  as_of: InstantSchema,
-  payments_as_of: InstantSchema,
-  bills: z.array(BillSchema).refine((bills) => new Set(bills.map((b) => b.id)).size === bills.length, "one id twice"),
-});
-export type Feed = z.infer<typeof FeedSchema>;
+/** What each status the feed may send means (Settings → Bills). */
+export type Statuses = BillRules["statuses"];
 
-/** To pay, as far as the feed knows. */
-export const isOwed = (bill: Bill) => bill.status === "due" || bill.status === "unseen";
+/** The six of docs/bills.md. */
+const SIX: Statuses = new Map(Object.entries(BILL_STATUSES));
+
+/** A bill with a status the settings give no meaning is one hopkins cannot read. */
+const feedSchema = (statuses: Statuses) =>
+  z.object({
+    /** When the feed last read the bills, and up to when it has seen payments. */
+    as_of: InstantSchema,
+    payments_as_of: InstantSchema,
+    bills: z
+      .array(BillSchema.extend({ status: z.string().refine((s) => statuses.has(s), "a status with no meaning") }))
+      .refine((bills) => new Set(bills.map((b) => b.id)).size === bills.length, "one id twice"),
+  });
+export type Feed = z.infer<ReturnType<typeof feedSchema>>;
+
+/**
+ * What hopkins does with it. A bill kept from an earlier look may have a status the settings have
+ * since dropped: one of the six keeps its usual meaning, and any other has none (undefined).
+ */
+export const meaningOf = (bill: Pick<Bill, "status">, cfg: Pick<Config, "billRules">): BillMeaning | undefined =>
+  cfg.billRules.statuses.get(bill.status) ?? SIX.get(bill.status);
+
+/** To pay or to check, as far as the feed knows. */
+export const isOwed = (bill: Pick<Bill, "status">, cfg: Pick<Config, "billRules">) => {
+  const meaning = meaningOf(bill, cfg);
+  return meaning === "pay" || meaning === "check";
+};
 
 /** Reads the feed. An error finishes the sentence "The bills feed …", and never quotes what was sent. */
-export async function readFeed(url: string, get: typeof fetch): Promise<Feed> {
+export async function readFeed(url: string, get: typeof fetch, statuses: Statuses = SIX): Promise<Feed> {
   const res = await get(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) }).catch(() => {
     throw new Error("hasn't answered");
   });
   if (!res.ok) throw new Error(`has answered ${res.status}`);
-  const feed = FeedSchema.safeParse(await res.json().catch(() => null));
+  const feed = feedSchema(statuses).safeParse(await res.json().catch(() => null));
   if (!feed.success) throw new Error(`hasn't sent a list of bills (${feed.error.issues[0]?.path.join(".") || "not JSON"})`);
   return feed.data;
 }

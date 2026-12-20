@@ -1,12 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsInput, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { hopkinsSettings, type HopkinsSettings } from "../shared/settings";
+import { BILL_CALL_DAYS, BILL_STATUSES, billStatusesText, daysBeforeDue, hopkinsSettings, parseBillStatuses, parseCallDays, type HopkinsSettings } from "../shared/settings";
 import { Spinner, type } from "./kit";
 import { space } from "./theme";
 
 const REPING = ["15", "30", "60", "120"] as const;
+const IMPORTANT_FROM = [3, 2, 1, 0];
 
 /** Settings → Plugins → hopkins. Text fields save shortly after you stop typing. */
 export function SettingsScreen(props: PluginSurfaceProps) {
@@ -14,6 +15,8 @@ export function SettingsScreen(props: PluginSurfaceProps) {
   const colors = props.theme.colors;
   const pending = useRef<Partial<HopkinsSettings>>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // What is wrong with a text field as typed: it is not saved until it reads.
+  const [wrong, setWrong] = useState<{ billCallDays?: string; billStatuses?: string }>({});
 
   useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
@@ -130,6 +133,44 @@ export function SettingsScreen(props: PluginSurfaceProps) {
           initialValue={values.billsUrl}
           placeholder="http://bills.local/api/bills"
           onChangeText={(billsUrl) => saveSoon({ billsUrl: billsUrl.trim() })}
+        />
+        <SettingsInput
+          label="Comes back"
+          hint="Days before it's due, each in the morning; 0 is the day itself. Separate with commas. Leave empty for the usual 3, 1, 0."
+          error={wrong.billCallDays}
+          initialValue={values.billCallDays.join(", ")}
+          placeholder={BILL_CALL_DAYS.join(", ")}
+          onChangeText={(text) => {
+            const days = parseCallDays(text);
+            setWrong((w) => ({ ...w, billCallDays: typeof days === "string" ? days : undefined }));
+            if (typeof days !== "string") saveSoon({ billCallDays: days });
+          }}
+        />
+        <SettingsSwitch
+          label="And each day it's late"
+          value={values.billCallLate}
+          onValueChange={(billCallLate) => saveNow({ billCallLate })}
+        />
+        <SettingsSelect
+          label="Important from"
+          hint="One more ping if you haven't opened it, and Later never sleeps through its calls."
+          value={String(values.billImportantDays)}
+          options={[...new Set([...IMPORTANT_FROM, values.billImportantDays])]
+            .sort((a, b) => b - a)
+            .map((d) => ({ label: daysBeforeDue(d), value: String(d) }))}
+          onValueChange={(d) => saveNow({ billImportantDays: Number(d) })}
+        />
+        <SettingsInput
+          label="Statuses"
+          hint="What each status your feed sends means: pay, check, list, done or dropped. A feed that sends another is refused. Leave empty for the usual six."
+          error={wrong.billStatuses}
+          initialValue={billStatusesText(values.billStatuses)}
+          placeholder={billStatusesText(BILL_STATUSES)}
+          onChangeText={(text) => {
+            const statuses = parseBillStatuses(text);
+            setWrong((w) => ({ ...w, billStatuses: typeof statuses === "string" ? statuses : undefined }));
+            if (typeof statuses !== "string") saveSoon({ billStatuses: statuses });
+          }}
         />
       </SettingsSection>
 

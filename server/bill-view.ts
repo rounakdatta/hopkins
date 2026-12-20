@@ -2,8 +2,9 @@
 // picked-up card adds, and the list of them all under the desk.
 
 import type { BillList, Reminder, TodayItem } from "../shared/model";
+import { BILL_STATUSES, daysBeforeDue, type BillMeaning } from "../shared/settings";
 import { addDays, dayLabel, daysBetween, formatDay, formatLocalIso, localDateOf, parseLocalIso, whenPhrase, zonedToInstant } from "../shared/time";
-import { isOwed, type Bill, type Feed } from "./bill-feed";
+import { isOwed, meaningOf, type Bill, type Feed } from "./bill-feed";
 import type { Config } from "./config";
 import { normalizeText } from "./reminders";
 import type { BillRecord, Store } from "./store";
@@ -11,8 +12,27 @@ import type { BillRecord, Store } from "./store";
 /** How long a paid bill stays in the list. */
 const PAID_DAYS = 31;
 
-/** The thing to do about it: its reminder's words. */
-export const billText = (bill: Bill) => normalizeText(`${bill.status === "unseen" ? "check" : "pay"} the ${bill.name} bill`);
+/** The thing to do about it: its reminder's words, "pay the … bill", or "check the … bill". */
+export const billText = (bill: Pick<Bill, "name">, check = false) => normalizeText(`${check ? "check" : "pay"} the ${bill.name} bill`);
+
+type Six = keyof typeof BILL_STATUSES;
+const isSix = (status: string): status is Six => Object.hasOwn(BILL_STATUSES, status);
+
+/**
+ * The words a bill gets: those of one of the six statuses of docs/bills.md, each its own while it
+ * keeps its usual meaning. Any other reads, while it is open, as one to pay ("₹4,250 · due
+ * Thursday") or, to check, as one whose statement has not come; closed, as paid when it has the
+ * day it was paid, and else as nothing to pay.
+ */
+function readsAs(bill: Bill, cfg: Config): Six {
+  const meaning = meaningOf(bill, cfg);
+  if (isSix(bill.status) && BILL_STATUSES[bill.status] === meaning) return bill.status;
+  if (meaning === "done" || meaning === "dropped") return meaning === "done" && bill.paid_on ? "paid" : "settled";
+  return meaning === "check" ? "unseen" : "due";
+}
+
+/** Shows as paid: closing it is news, and it is listed for a month. */
+export const isPaid = (bill: Bill, cfg: Config) => readsAs(bill, cfg) === "paid";
 
 /** "₹4,250", "₹1,23,456.50": no paise when there are none. */
 function money(bill: Bill, amount = bill.amount): string {
@@ -33,7 +53,7 @@ const join = (...parts: (string | null | undefined | false)[]) => parts.filter(B
 
 /** A bill in one line: "₹4,250 · due Thursday", "₹1,250 left of ₹4,250 · was due yesterday", "Paid ₹4,250 on Mon 25 Jan". */
 export function billLine(bill: Bill, cfg: Config, now: number): string {
-  switch (bill.status) {
+  switch (readsAs(bill, cfg)) {
     case "due":
       return join(
         bill.left < bill.amount ? `${money(bill, bill.left)} left of ${money(bill)}` : money(bill),
@@ -56,7 +76,7 @@ export function billLine(bill: Bill, cfg: Config, now: number): string {
 export function billWords(store: Store, r: Reminder, cfg: Config, now: number): string | null {
   const { bill, back } = store.billOf(r.id) ?? {};
   if (!bill) return null;
-  return isOwed(bill) ? `not paid yet: ${billLine(bill, cfg, now)}${back ? ` (back because ${back})` : ""}` : billLine(bill, cfg, now);
+  return isOwed(bill, cfg) ? `not paid yet: ${billLine(bill, cfg, now)}${back ? ` (back because ${back})` : ""}` : billLine(bill, cfg, now);
 }
 
 /** "Payments seen up to 6:30am today.", "… yesterday at 6:30am.", "… Fri 22 Jan at 6:30am." */
@@ -69,27 +89,30 @@ function seenLine(feed: Feed | null, cfg: Config, now: number): string | null {
 /** What a bill's card says besides its words, on its face and picked up. */
 export function billItem({ bill, back }: BillRecord, feed: Feed | null, cfg: Config, now: number): NonNullable<TodayItem["bill"]> {
   const statement = parseLocalIso(bill.statement_date);
-  const closes =
-    bill.status === "unseen"
-      ? "It can't close by itself without a statement: mark it done once you've checked."
-      : ["Closes by itself once the payment shows.", seenLine(feed, cfg, now)].filter(Boolean).join(" ");
+  const unseen = readsAs(bill, cfg) === "unseen";
+  const closes = unseen
+    ? "It can't close by itself without a statement: mark it done once you've checked."
+    : ["Closes by itself once the payment shows.", seenLine(feed, cfg, now)].filter(Boolean).join(" ");
+  // Its first call, while that is further off than the choices every reminder has.
+  const first = cfg.billRules.days[0];
+  const due = parseLocalIso(bill.due_date);
   return {
     line: billLine(bill, cfg, now),
-    about: statement && `${bill.status === "unseen" ? "Its statement was expected on" : "From the statement of"} ${formatDay(statement)}.`,
+    about: statement && `${unseen ? "Its statement was expected on" : "From the statement of"} ${formatDay(statement)}.`,
     back: back ?? null,
-    closes: cfg.billsUrl && isOwed(bill) ? closes : null,
-    // Only while that is further off than the choices every reminder has.
-    later: bill.due_date && daysTo(bill.due_date, cfg, now) >= 5 ? { label: "3 days before it's due", until: formatLocalIso({ ...addDays(parseLocalIso(bill.due_date)!, -3), ...cfg.morning }) } : null,
+    closes: cfg.billsUrl && isOwed(bill, cfg) ? closes : null,
+    later: due && first !== undefined && daysTo(bill.due_date, cfg, now) - first >= 2 ? { label: daysBeforeDue(first), until: formatLocalIso({ ...addDays(due, -first), ...cfg.morning }) } : null,
   };
 }
 
 /** Every bill in the feed: what is to pay (the soonest first), to check, coming, and what was paid this past month. */
 export function billList(feed: Feed, cfg: Config, now: number): BillList {
-  const pick = (status: Bill["status"], by: "due_date" | "statement_date" | "paid_on") => feed.bills.filter((b) => b.status === status).sort((a, b) => a[by].localeCompare(b[by]));
-  const owed = pick("due", "due_date");
-  const check = pick("unseen", "statement_date");
-  const coming = pick("upcoming", "statement_date");
-  const paid = pick("paid", "paid_on").filter((b) => b.paid_on !== "" && daysTo(b.paid_on, cfg, now) >= -PAID_DAYS).reverse();
+  const pick = (keep: (b: Bill) => boolean, by: "due_date" | "statement_date" | "paid_on") => feed.bills.filter(keep).sort((a, b) => a[by].localeCompare(b[by]));
+  const means = (meaning: BillMeaning) => (b: Bill) => meaningOf(b, cfg) === meaning;
+  const owed = pick(means("pay"), "due_date");
+  const check = pick(means("check"), "statement_date");
+  const coming = pick(means("list"), "statement_date");
+  const paid = pick((b) => isPaid(b, cfg), "paid_on").filter((b) => b.paid_on !== "" && daysTo(b.paid_on, cfg, now) >= -PAID_DAYS).reverse();
   const next = coming.find((b) => b.statement_date);
   // One sum only for one currency, added up in whole paise (0.1 + 0.2 is 0.3 here).
   const sum = new Set(owed.map((b) => b.currency)).size === 1 && money(owed[0]!, owed.reduce((paise, b) => paise + Math.round(b.left * 100), 0) / 100);
