@@ -2,9 +2,21 @@
 
 import os from "node:os";
 import path from "node:path";
-import type { HopkinsSettings } from "../shared/settings";
+import { BILL_STATUSES, type BillMeaning, type HopkinsSettings } from "../shared/settings";
 import { hostTimeZone, isValidTimeZone, type ClockStyle } from "../shared/time";
 import { parseClockSetting, type ClockTime } from "../shared/when";
+
+/** When a bill to pay is called, and what each status of the feed means (Settings → Bills; docs/bills.md). */
+export interface BillRules {
+  /** Days before its due day, furthest first (0: the day itself). */
+  days: number[];
+  /** And each day it is late. */
+  late: boolean;
+  /** From this many days before its due day it is important, and no put-off sleeps through its calls. */
+  important: number;
+  /** What each status the feed may send means: a status not here makes the feed unreadable. */
+  statuses: ReadonlyMap<string, BillMeaning>;
+}
 
 export interface Config {
   tz: string;
@@ -50,6 +62,7 @@ export interface Config {
   closeDoneRunsAfterMs: number | null;
   /** The bills feed, or "" for none. */
   billsUrl: string;
+  billRules: BillRules;
 }
 
 export function expandHome(p: string): string {
@@ -95,6 +108,18 @@ export function resolveConfig(values: HopkinsSettings, dataDir: string): Config 
     archiveRunsAfterMs: values.archiveRunsAfterDays * 86_400_000,
     closeDoneRunsAfterMs: values.closeDoneRuns ? values.closeDoneRunsAfterSeconds * 1_000 : null,
     billsUrl: values.billsUrl.trim(),
+    billRules: billRulesOf(values),
+  };
+}
+
+/** The bills settings, ready to use. No statuses at all reads as the six of docs/bills.md. */
+export function billRulesOf(values: Pick<HopkinsSettings, "billCallDays" | "billCallLate" | "billImportantDays" | "billStatuses">): BillRules {
+  const statuses = Object.keys(values.billStatuses).length > 0 ? values.billStatuses : BILL_STATUSES;
+  return {
+    days: [...new Set(values.billCallDays)].sort((a, b) => b - a),
+    late: values.billCallLate,
+    important: values.billImportantDays,
+    statuses: new Map(Object.entries(statuses)),
   };
 }
 

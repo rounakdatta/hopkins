@@ -1,14 +1,15 @@
 // Bills: the user's feed lists them and says which are paid; hopkins looks every quarter of an
 // hour, and before it brings one up. Each bill to pay is an ordinary reminder that stays under
-// "Needs you": it goes out when the bill arrives, comes back as its day nears and each day it is
-// late, and closes by itself once the feed has it paid. Rules only, no model: what the feed does not
-// say is never guessed.
+// "Needs you": it goes out when the bill arrives, comes back on the days before its due day that the
+// settings name (and each day it is late), and closes by itself once the feed has it paid. What
+// each status means is the settings' too. Rules only, no model: what the feed does not say is never
+// guessed.
 
 import { createHash } from "node:crypto";
 import type { Reminder } from "../shared/model";
 import { addDays, DAY, daysBetween, formatDay, localDateOf, parseLocalIso, whenPhrase, zonedToInstant, type LocalDate } from "../shared/time";
-import { isOwed, readFeed, type Bill, type Feed } from "./bill-feed";
-import { billLine, billText, daysTo } from "./bill-view";
+import { isOwed, meaningOf, readFeed, type Bill, type Feed } from "./bill-feed";
+import { billLine, billText, daysTo, isPaid } from "./bill-view";
 import type { Config } from "./config";
 import { isNight } from "./delivery";
 import { errorText, type Logger } from "./log";
@@ -61,14 +62,15 @@ export class Bills {
     if (Math.abs(now - this.lookedAt) >= (this.calls(now).length > 0 ? MINUTE : LOOK_EVERY_MS)) void this.look();
   }
 
-  /** Right before reminders go out: a bill among them may be paid by now, and is important from the day before its day. */
+  /** Right before reminders go out: a bill among them may be paid by now, and is important from the day the settings name. */
   async freshen(ids: readonly string[]): Promise<void> {
     const bills = ids.filter((id) => this.store.billOf(id));
     if (bills.length === 0 || !this.config().billsUrl) return;
     await this.look();
     for (const id of bills) {
+      const cfg = this.config();
       const bill = this.store.billOf(id)?.bill;
-      const near = bill && isOwed(bill) && bill.due_date && daysTo(bill.due_date, this.config(), this.clock.now()) <= 1;
+      const near = bill && isOwed(bill, cfg) && bill.due_date && daysTo(bill.due_date, cfg, this.clock.now()) <= cfg.billRules.important;
       if (near && !this.store.get(id)?.important) this.reminders.change(id, { important: true });
     }
   }
@@ -91,7 +93,7 @@ export class Bills {
     let feed: Feed | null = null;
     let why = "";
     try {
-      feed = await readFeed(url, this.get);
+      feed = await readFeed(url, this.get, this.config().billRules.statuses);
     } catch (err) {
       why = errorText(err);
     }
@@ -109,13 +111,16 @@ export class Bills {
 
   /** Brings every bill's reminder in line with the feed. At night no card moves, but for one that is going out or asked again. */
   private settle(feed: Feed, now: number): void {
+    const cfg = this.config();
     const before = JSON.stringify(this.store.bills());
-    const going = isNight(this.config(), now) && new Set([...this.reminders.dueNow(now), ...this.reminders.repingsDue(now)].map((r) => r.id));
+    const going = isNight(cfg, now) && new Set([...this.reminders.dueNow(now), ...this.reminders.repingsDue(now)].map((r) => r.id));
     const paid: Bill[] = [];
     for (const bill of feed.bills) {
       if (going && !going.has(reminderIdOf(bill))) continue;
-      if (isOwed(bill)) this.owed(bill, feed, now);
-      else if (bill.status !== "upcoming" && this.over(bill)) paid.push(bill);
+      // A status the settings have dropped since this was read means nothing: it is left as it is.
+      const meaning = meaningOf(bill, cfg);
+      if (meaning === "pay" || meaning === "check") this.owed(bill, feed, now);
+      else if ((meaning === "done" || meaning === "dropped") && this.over(bill, meaning)) paid.push(bill);
     }
     // A record is kept as long as its reminder, or while the feed has the bill. A bill missing from the feed closes nothing.
     const listed = new Set(feed.bills.map(reminderIdOf));
@@ -125,8 +130,8 @@ export class Bills {
     if (paid.length > 0) this.notify(`Paid, so off their list: ${paid.map((b) => `the ${quote(b.name)} bill (${billLine(b, this.config(), now)})`).join(", ")}.`, now);
   }
 
-  /** Paid, or nothing left to pay: its reminder closes. True when that is news (they had not marked it done themselves). */
-  private over(bill: Bill): boolean {
+  /** Paid, or nothing left to pay: its reminder closes. True when that is news (paid, and they had not marked it done themselves). */
+  private over(bill: Bill, as: "done" | "dropped"): boolean {
     const id = reminderIdOf(bill);
     const was = this.store.billOf(id);
     const r = this.store.get(id);
@@ -134,62 +139,70 @@ export class Bills {
     if (closes) {
       // Done would only answer for this time of one they made repeat.
       if (r.repeat) this.reminders.change(id, { repeat: null });
-      this.reminders.close(id, bill.status === "carried" ? "dropped" : "done");
+      this.reminders.close(id, as);
     }
     if (was || closes) this.keep(id, { ...was, bill, closed: true }); // else first seen already over: it never had a reminder
-    return closes && bill.status === "paid";
+    return closes && isPaid(bill, this.config());
   }
 
   /** To pay: it goes out when it is new, and comes back if it was closed and still is not paid. */
   private owed(bill: Bill, feed: Feed, now: number): void {
+    const cfg = this.config();
     const id = reminderIdOf(bill);
     const was = this.store.billOf(id);
     const r = this.store.get(id);
-    const isNew = was ? was.bill.status === "unseen" && bill.status === "due" : !r;
+    // Something to check that is now to pay is news.
+    const isNew = was ? meaningOf(was.bill, cfg) === "check" && meaningOf(bill, cfg) === "pay" : !r;
     const back = isNew ? null : this.whyBack(bill, was, r, feed);
     if (!isNew && !back) return this.keep(id, { ...was, bill, closed: undefined });
     // Words they changed are kept; hopkins's own ("pay …", "check …") give way.
-    const ours = (["due", "unseen"] as const).map((status) => billText({ ...(was?.bill ?? bill), status }));
-    const text = r && was && !ours.includes(r.text) ? undefined : billText(bill);
+    const ours = [false, true].map((check) => billText(was?.bill ?? bill, check));
+    const text = r && was && !ours.includes(r.text) ? undefined : billText(bill, meaningOf(bill, cfg) === "check");
     this.keep(id, { bill, ...(back ? { back } : {}), ...(back && !was?.closed ? { doubted: true } : {}) });
-    this.reminders.ring(id, Math.max(now, this.morning(localDateOf(now, this.config().tz))), text);
+    this.reminders.ring(id, Math.max(now, this.morning(localDateOf(now, cfg.tz))), text);
   }
 
   /** Why a closed one comes back, or null: the feed took its word back, or no payment followed their "done" (said once). */
   private whyBack(bill: Bill, was: BillRecord | undefined, r: Reminder | undefined, feed: Feed): string | null {
     if (!r || isOpen(r)) return null; // open already, or forgotten for good
-    if (was?.closed) return `it showed as ${was.bill.status === "paid" ? "paid" : "nothing to pay"}, and no longer does`;
-    // A payment shows within a day of the feed's next look at the bank; for a statement that never came, none can.
-    const unpaid = bill.status === "due" && r.state === "done" && !was?.doubted && (feed.payments_as_of ?? 0) - r.closedAt! >= DAY;
+    if (was?.closed) return `it showed as ${isPaid(was.bill, this.config()) ? "paid" : "nothing to pay"}, and no longer does`;
+    // A payment shows within a day of the feed's next look at the bank; for one to check (a statement that never came), none can.
+    const unpaid = meaningOf(bill, this.config()) === "pay" && r.state === "done" && !was?.doubted && (feed.payments_as_of ?? 0) - r.closedAt! >= DAY;
     if (!unpaid) return null;
     return `it was marked done on ${formatDay(localDateOf(r.closedAt!, this.config().tz))}, but ${bill.left < bill.amount ? "only a part shows as paid" : "no payment has shown since"}`;
   }
 
-  /** The bills to bring back now: in the morning three days before the due day, the day before, on the day, and each day after. */
+  /**
+   * The bills to bring back now: in the morning of each day before the due day that the settings name
+   * (by default three days before, the day before and the day itself), and each day after it.
+   */
   private calls(now: number): string[] {
     const cfg = this.config();
+    const { days: before, late, important } = cfg.billRules;
     const today = localDateOf(now, cfg.tz);
     if (isNight(cfg, now) || now < this.morning(today)) return [];
     const midnight = (d: LocalDate) => zonedToInstant({ ...d, hour: 0, minute: 0 }, cfg.tz);
     return Object.entries(this.store.bills().records).flatMap(([id, { bill }]) => {
       const r = this.store.get(id);
       const due = parseLocalIso(bill.due_date);
-      if (!r || !isOpen(r) || !isOwed(bill) || !due) return [];
-      const days = daysBetween(due, today); // past its day; before it, below zero
-      if (days < -3) return [];
-      // Nobody is called two days before: the last call was the day before that.
-      const call = days === -2 ? -3 : days;
+      if (!r || !isOpen(r) || !isOwed(bill, cfg) || !due) return [];
+      const left = daysBetween(today, due); // days to go; once it is late, below zero
+      // Its last call day up to today, in days to go: today once it is late, or else the nearest day
+      // before its due day that is not still ahead (by default, two days before, that is three days before).
+      const call = left < 0 && late ? left : before.findLast((n) => n >= left);
+      if (call === undefined) return [];
       // It went out since then, at whatever hour they were up.
       const out = r.last?.firedAt ?? 0;
-      if (out >= midnight(addDays(due, call)) && !isNight(cfg, out)) return [];
-      // The first late call waits until every payment made by the due day would show.
-      if (call === 1 && this.feed?.payments_as_of && this.feed.payments_as_of < midnight(today)) return [];
+      if (out >= midnight(addDays(due, -call)) && !isNight(cfg, out)) return [];
+      // The first call after its day waits until every payment made by the due day would show.
+      if (left === -1 && this.feed?.payments_as_of && this.feed.payments_as_of < midnight(today)) return [];
       if (r.state !== "fired") {
-        // Going out today already, or put off by them. Their time holds three days before, and once it is
-        // late if they have heard of it since the day before; never its day and the day before, and never a repeat of theirs.
+        // Going out today already, or put off by them. Before it is important their time holds. From then on
+        // no put-off sleeps through a call, but once it is late one holds if they have heard of it since then;
+        // never a repeat of theirs.
         const held = r.dueAt !== null && r.dueAt < midnight(addDays(today, 1));
-        const heard = out >= midnight(addDays(due, -1));
-        if (held || call === -3 || (call > 0 && heard && !r.repeat)) return [];
+        const heard = out >= midnight(addDays(due, -important));
+        if (held || (left >= 0 && call > important) || (left < 0 && heard && !r.repeat)) return [];
       }
       return [id];
     });

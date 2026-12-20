@@ -47,7 +47,7 @@ export function basketBetween(store: Store, cfg: Config, start: number, end: num
     if ((r.state === "done" || r.state === "dropped") && within(r.closedAt) && !endedOnAnswer) {
       const outcome = r.state === "done" ? "done" : r.until?.metAt ? "held" : r.repeat ? "stopped" : "dropped";
       const bill = store.billOf(r.id)?.bill;
-      out.push({ key: `r:${r.id}`, from: `r:${r.id}`, kind: "reminder", id: r.id, text: r.text, at: r.closedAt, time: time(r.closedAt), outcome, detail: bill && !isOwed(bill) ? billLine(bill, cfg, r.closedAt) : null, repeat: false, scope: r.scope });
+      out.push({ key: `r:${r.id}`, from: `r:${r.id}`, kind: "reminder", id: r.id, text: r.text, at: r.closedAt, time: time(r.closedAt), outcome, detail: bill && !isOwed(bill, cfg) ? billLine(bill, cfg, r.closedAt) : null, repeat: false, scope: r.scope });
     }
     for (const at of r.doneAt ?? []) {
       // The closing one is the reminder's own card above.

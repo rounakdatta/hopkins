@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Config } from "../server/config";
+import { billRulesOf, type Config } from "../server/config";
 import type { FinishResult, ThreadPort, ThreadStatus } from "../server/delivery";
 import { silentLogger } from "../server/log";
 import { Reminders, type Clock } from "../server/reminders";
 import { Store } from "../server/store";
 import type { Source } from "../shared/model";
+import { settingsSchema } from "../shared/settings";
 
 export function tmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "hopkins-test-"));
@@ -60,6 +61,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     archiveRunsAfterMs: 0,
     closeDoneRunsAfterMs: null,
     billsUrl: "",
+    billRules: billRulesOf(settingsSchema.parse({})),
     ...overrides,
   };
 }

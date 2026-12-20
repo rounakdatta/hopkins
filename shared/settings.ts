@@ -4,6 +4,16 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
+/** What hopkins does with a bill, by its status (docs/bills.md): only lists it, asks you to pay it or to check it, or closes it as done or as dropped. */
+export const BILL_MEANINGS = ["list", "pay", "check", "done", "dropped"] as const;
+export type BillMeaning = (typeof BILL_MEANINGS)[number];
+
+/** The six statuses of docs/bills.md, and what each means: the settings' own until you change them. */
+export const BILL_STATUSES = { upcoming: "list", due: "pay", unseen: "check", paid: "done", settled: "done", carried: "dropped" } as const satisfies Record<string, BillMeaning>;
+
+/** The furthest a bill's days can be from its due day. */
+const BILL_DAYS_MAX = 31;
+
 export const settingsSchema = z.object({
   /** IANA zone, e.g. "Asia/Kolkata". Empty means the host's zone. */
   timezone: z.string().default(""),
@@ -69,6 +79,14 @@ export const settingsSchema = z.object({
   closeDoneRunsAfterSeconds: z.number().int().min(0).max(86_400).default(60),
   /** An address that lists your bills as JSON (docs/bills.md): each unpaid one stays under Needs you until it says it is paid. Empty: none. */
   billsUrl: z.string().default(""),
+  /** The days before its due day when a bill to pay comes back, in the morning (0: the day itself). It also goes out when it arrives. */
+  billCallDays: z.array(z.number().int().min(0).max(BILL_DAYS_MAX)).default([3, 1, 0]),
+  /** And each day it is late. */
+  billCallLate: z.boolean().default(true),
+  /** From this many days before its due day a bill is important (one more ping if unopened), and no put-off sleeps through its calls. */
+  billImportantDays: z.number().int().min(0).max(BILL_DAYS_MAX).default(1),
+  /** Each status the feed sends, and what it means. A feed that sends any other is refused whole. Empty: the six of docs/bills.md. */
+  billStatuses: z.record(z.string().min(1), z.enum(BILL_MEANINGS)).default({ ...BILL_STATUSES }),
   /** Stop delivering (reminders still queue up and arrive when resumed). */
   paused: z.boolean().default(false),
   /** Notice open loops in conversations and suggest them (needs a model key). */
@@ -92,3 +110,40 @@ export const hopkinsSettings = defineSettings({
   version: 1,
   schema: settingsSchema,
 });
+
+// --- the bills fields, as text ---------------------------------------------------------------
+
+/** "3 days before it's due", "The day before it's due", "The day it's due". */
+export const daysBeforeDue = (days: number) => (days === 0 ? "The day it's due" : days === 1 ? "The day before it's due" : `${days} days before it's due`);
+
+const parts = (text: string) =>
+  text
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+/** "3, 1, 0": the days, furthest first; or, as a string, what is wrong with them. */
+export function parseCallDays(text: string): number[] | string {
+  const days = parts(text);
+  if (days.some((d) => !/^\d+$/.test(d) || Number(d) > BILL_DAYS_MAX)) return `Whole days from 0 to ${BILL_DAYS_MAX}, separated by commas.`;
+  return [...new Set(days.map(Number))].sort((a, b) => b - a);
+}
+
+/** "due: pay, paid: done": what each status means; or, as a string, what is wrong with it. Empty: none, which reads as the six. */
+export function parseBillStatuses(text: string): Record<string, BillMeaning> | string {
+  const pairs: [string, BillMeaning][] = [];
+  for (const part of parts(text)) {
+    const [, status = "", meaning = ""] = /^(.+?)\s*:\s*(\S*)$/.exec(part) ?? [];
+    if (!status) return "Write each as status: meaning, such as “due: pay”.";
+    const known = BILL_MEANINGS.find((m) => m === meaning.toLowerCase());
+    if (!known) return `“${status}” needs one of pay, check, list, done or dropped.`;
+    if (pairs.some(([s]) => s === status)) return `“${status}” is there twice.`;
+    pairs.push([status, known]);
+  }
+  return Object.fromEntries(pairs);
+}
+
+export const billStatusesText = (statuses: Readonly<Record<string, BillMeaning>>) =>
+  Object.entries(statuses)
+    .map(([status, meaning]) => `${status}: ${meaning}`)
+    .join(", ");
