@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsInput, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { BILL_STATUSES, billStatusesText, daysBeforeDue, hopkinsSettings, parseBillStatuses, parseCallDays, type HopkinsSettings } from "../shared/settings";
+import { BILL_CALL_DAYS, BILL_STATUSES, billStatusesText, daysBeforeDue, hopkinsSettings, parseBillStatuses, parseCallDays, type HopkinsSettings } from "../shared/settings";
 import { Spinner, type } from "./kit";
 import { space } from "./theme";
 
@@ -136,10 +136,10 @@ export function SettingsScreen(props: PluginSurfaceProps) {
         />
         <SettingsInput
           label="Comes back"
-          hint="Days before it's due, each in the morning; 0 is the day itself. Separate with commas."
+          hint="Days before it's due, each in the morning; 0 is the day itself. Separate with commas. Leave empty for the usual 3, 1, 0."
           error={wrong.billCallDays}
           initialValue={values.billCallDays.join(", ")}
-          placeholder="3, 1, 0"
+          placeholder={BILL_CALL_DAYS.join(", ")}
           onChangeText={(text) => {
             const days = parseCallDays(text);
             setWrong((w) => ({ ...w, billCallDays: typeof days === "string" ? days : undefined }));

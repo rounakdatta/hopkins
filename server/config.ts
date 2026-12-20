@@ -2,7 +2,7 @@
 
 import os from "node:os";
 import path from "node:path";
-import { BILL_STATUSES, type BillMeaning, type HopkinsSettings } from "../shared/settings";
+import { BILL_CALL_DAYS, BILL_STATUSES, type BillMeaning, type HopkinsSettings } from "../shared/settings";
 import { hostTimeZone, isValidTimeZone, type ClockStyle } from "../shared/time";
 import { parseClockSetting, type ClockTime } from "../shared/when";
 
@@ -112,11 +112,12 @@ export function resolveConfig(values: HopkinsSettings, dataDir: string): Config 
   };
 }
 
-/** The bills settings, ready to use. No statuses at all reads as the six of docs/bills.md. */
+/** The bills settings, ready to use. No days at all reads as 3, 1 and 0, and no statuses as the six of docs/bills.md. */
 export function billRulesOf(values: Pick<HopkinsSettings, "billCallDays" | "billCallLate" | "billImportantDays" | "billStatuses">): BillRules {
+  const days = values.billCallDays.length > 0 ? values.billCallDays : BILL_CALL_DAYS;
   const statuses = Object.keys(values.billStatuses).length > 0 ? values.billStatuses : BILL_STATUSES;
   return {
-    days: [...new Set(values.billCallDays)].sort((a, b) => b - a),
+    days: [...new Set(days)].sort((a, b) => b - a),
     late: values.billCallLate,
     important: values.billImportantDays,
     statuses: new Map(Object.entries(statuses)),

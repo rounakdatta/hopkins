@@ -49,7 +49,7 @@ A `GET` answered within ten seconds with:
 | `settled` | Nothing to pay. | `done`: closes as done |
 | `carried` | Never seen paid, and now part of the next bill. | `dropped`: closes as dropped |
 
-**Statuses** (Settings → Plugins → hopkins → Bills) maps each status your feed sends to one of those five words, and starts with these six. So a feed can keep its own words: `open: pay, overdue: pay, cleared: done`. A status of your own reads by its amount and due day while it is open (*₹4,250 · due Thursday*); closed, as paid when it has `paid_on` (and told, as `paid` is), else as nothing to pay.
+**Statuses** (Settings → Plugins → hopkins → Bills) maps each status your feed sends to one of those five words, and starts with these six. So a feed can keep its own words: `open: pay, overdue: pay, cleared: done`. A status of your own reads by its amount and due day while it is open (*₹4,250 · due Thursday*), or as `unseen` does if it is one to check; closed, as paid when it has `paid_on` (and told, as `paid` is), else as nothing to pay.
 
 List every bill to pay, however old, and keep a paid one for a month: hopkins only knows it is paid because the feed says so. Other fields are ignored.
 
@@ -57,7 +57,7 @@ An answer hopkins cannot read whole is refused whole, so one broken bill never g
 
 ## The rules
 
-**When it speaks.** A bill goes out when it arrives (or at your morning hour, if that is still to come), then in the morning three days before it is due, the day before, on the day, and each day it is late. From the day before it is important: one more ping if you have not opened it. Those days, whether it comes back once late, and the day it becomes important are settings (*Comes back*, *And each day it's late*, *Important from*). It looks at the feed again right before a bill goes out, so one you have just paid is not called. The first late call waits until payments made on the due day would have shown.
+**When it speaks.** A bill goes out when it arrives (or at your morning hour, if that is still to come), then in the morning three days before it is due, the day before, on the day, and each day it is late. From the day before it is important: one more ping if you have not opened it. Those days, whether it comes back once late, and the day it becomes important are settings (*Comes back*, *And each day it's late*, *Important from*). With late calls off, a call missed while hopkins was down is still made, once, even after the due day. It looks at the feed again right before a bill goes out, so one you have just paid is not called. The first late call waits until payments made on the due day would have shown.
 
 **Later** puts it off as any reminder, with two exceptions. From the day it is important, no put-off sleeps through a call: the call ends it. And once it is late, a put-off holds only if you heard of it from that day on; if not, it is called each morning. A repeat you give it adds your times to these, and *Stop repeating* stops only the repeat: the bill is still to pay. Its card also offers its first day (*3 days before it's due*).
 
@@ -73,4 +73,4 @@ An answer hopkins cannot read whole is refused whole, so one broken bill never g
 
 ## Store and rollback
 
-`state.json` gains one key, `bills`: for each reminder about a bill, the bill as last read, whether the feed has closed it, why it came back, and whether your *Done* was doubted once; and since when the feed is in trouble. The reminder's id is made from the bill's, so one bill can never have two, even if that key is lost. A bill is kept with its status as the feed wrote it; what that means is read from the settings each time. An older hopkins keeps the key as it is and the reminders as ordinary ones, which then close only by hand. With statuses of your own, 0.6 refuses the feed and starts the key afresh; the reminders stay.
+`state.json` gains one key, `bills`: for each reminder about a bill, the bill as last read, whether the feed has closed it, why it came back, and whether your *Done* was doubted once; and since when the feed is in trouble. The reminder's id is made from the bill's, so one bill can never have two, even if that key is lost. A bill is kept with its status as the feed wrote it; what that means is read from the settings each time, and one of the six they no longer list keeps its usual meaning. An older hopkins keeps the key as it is and the reminders as ordinary ones, which then close only by hand. With statuses of your own, 0.6.1 and earlier refuse the feed and start the key afresh; the reminders stay.

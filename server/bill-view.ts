@@ -21,13 +21,14 @@ const isSix = (status: string): status is Six => Object.hasOwn(BILL_STATUSES, st
 /**
  * The words a bill gets: those of one of the six statuses of docs/bills.md, each its own while it
  * keeps its usual meaning. Any other reads, while it is open, as one to pay ("₹4,250 · due
- * Thursday"); closed, as paid when it has the day it was paid, and else as nothing to pay.
+ * Thursday") or, to check, as one whose statement has not come; closed, as paid when it has the
+ * day it was paid, and else as nothing to pay.
  */
 function readsAs(bill: Bill, cfg: Config): Six {
   const meaning = meaningOf(bill, cfg);
   if (isSix(bill.status) && BILL_STATUSES[bill.status] === meaning) return bill.status;
   if (meaning === "done" || meaning === "dropped") return meaning === "done" && bill.paid_on ? "paid" : "settled";
-  return "due";
+  return meaning === "check" ? "unseen" : "due";
 }
 
 /** Shows as paid: closing it is news, and it is listed for a month. */

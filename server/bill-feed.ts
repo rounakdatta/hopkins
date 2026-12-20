@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { BILL_STATUSES, type BillMeaning } from "../shared/settings";
 import { parseLocalIso } from "../shared/time";
-import type { Config } from "./config";
+import type { BillRules, Config } from "./config";
 
 /** A calendar day, "2027-01-26", or "" for none. */
 const DaySchema = z
@@ -38,7 +38,10 @@ export const BillSchema = z.object({
 export type Bill = z.infer<typeof BillSchema>;
 
 /** What each status the feed may send means (Settings → Bills). */
-export type Statuses = ReadonlyMap<string, BillMeaning>;
+export type Statuses = BillRules["statuses"];
+
+/** The six of docs/bills.md. */
+const SIX: Statuses = new Map(Object.entries(BILL_STATUSES));
 
 /** A bill with a status the settings give no meaning is one hopkins cannot read. */
 const feedSchema = (statuses: Statuses) =>
@@ -52,17 +55,18 @@ const feedSchema = (statuses: Statuses) =>
   });
 export type Feed = z.infer<ReturnType<typeof feedSchema>>;
 
-/** What hopkins does with it; undefined for a status the settings have since dropped (a bill kept from an earlier look). */
-export const meaningOf = (bill: Pick<Bill, "status">, cfg: Pick<Config, "billRules">): BillMeaning | undefined => cfg.billRules.statuses.get(bill.status);
+/**
+ * What hopkins does with it. A bill kept from an earlier look may have a status the settings have
+ * since dropped: one of the six keeps its usual meaning, and any other has none (undefined).
+ */
+export const meaningOf = (bill: Pick<Bill, "status">, cfg: Pick<Config, "billRules">): BillMeaning | undefined =>
+  cfg.billRules.statuses.get(bill.status) ?? SIX.get(bill.status);
 
 /** To pay or to check, as far as the feed knows. */
 export const isOwed = (bill: Pick<Bill, "status">, cfg: Pick<Config, "billRules">) => {
   const meaning = meaningOf(bill, cfg);
   return meaning === "pay" || meaning === "check";
 };
-
-/** The six of docs/bills.md. */
-const SIX: Statuses = new Map(Object.entries(BILL_STATUSES));
 
 /** Reads the feed. An error finishes the sentence "The bills feed …", and never quotes what was sent. */
 export async function readFeed(url: string, get: typeof fetch, statuses: Statuses = SIX): Promise<Feed> {

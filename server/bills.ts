@@ -117,7 +117,7 @@ export class Bills {
     const paid: Bill[] = [];
     for (const bill of feed.bills) {
       if (going && !going.has(reminderIdOf(bill))) continue;
-      // A status the settings have dropped since this was read means nothing: it is left as it is.
+      // A status the settings have dropped since this was read means nothing, but for the six: it is left as it is.
       const meaning = meaningOf(bill, cfg);
       if (meaning === "pay" || meaning === "check") this.owed(bill, feed, now);
       else if ((meaning === "done" || meaning === "dropped") && this.over(bill, meaning)) paid.push(bill);
@@ -202,7 +202,7 @@ export class Bills {
         // never a repeat of theirs.
         const held = r.dueAt !== null && r.dueAt < midnight(addDays(today, 1));
         const heard = out >= midnight(addDays(due, -important));
-        if (held || (left >= 0 && call > important) || (left < 0 && heard && !r.repeat)) return [];
+        if (held || (call >= 0 && call > important) || (left < 0 && heard && !r.repeat)) return [];
       }
       return [id];
     });

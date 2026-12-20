@@ -1094,6 +1094,28 @@ describe("days and statuses of their own", () => {
     expect(w.told()).toEqual(["2027-01-06 10:00", "2027-01-26 09:00", "2027-01-27 09:00", "2027-01-28 09:00"]);
   });
 
+  it("put off, with no call from the day they are important and none once late, keep their time", async () => {
+    const w = world("2027-01-06 10:00", { billRules: rules({ days: [7, 3], late: false, important: 1 }) });
+    w.feed.bills = [kestrel()];
+    await w.until("2027-01-06 10:05");
+    w.live.reminders.change(w.of(kestrel())!.id, { when: "2027-02-01T09:00" }); // past its day
+    await w.until("2027-02-01 12:00");
+    expect(w.told()).toEqual(["2027-01-06 10:00", "2027-02-01 09:00"]); // its last call was before it was important
+  });
+
+  it("changed, leave a bill of the six read as before until the feed speaks their words", async () => {
+    const w = world("2027-01-20 10:00");
+    w.feed.bills = [kestrel(), heron()];
+    await w.until("2027-01-20 10:05");
+    w.feed.bills = [kestrel(), paid(heron(), "2027-01-20")];
+    await w.until("2027-01-20 10:35");
+    w.setConfig({ billRules: rules({ statuses: new Map([["open", "pay"], ["cleared", "done"]]) }) }); // the feed still says "due", so it is refused
+    expect(w.view().basket.map(outcomeLine)).toEqual(["Paid ₹850.50 on Wed 20 Jan"]);
+    await w.until("2027-01-26 12:00");
+    expect(w.told()).toEqual(["2027-01-20 10:00", "2027-01-23 09:00", "2027-01-25 09:00", "2027-01-26 09:00"]);
+    expect(w.view().bills).toMatchObject({ summary: "1 to pay, ₹4,250", rows: [{ line: "₹4,250 · due today" }, { line: "Paid ₹850.50 on Wed 20 Jan" }] });
+  });
+
   it("are read by what they said each means", async () => {
     const statuses = new Map<string, BillMeaning>([["open", "pay"], ["overdue", "pay"], ["no-statement", "check"], ["estimate", "list"], ["cleared", "done"], ["waived", "done"], ["void", "dropped"]]);
     const w = world("2027-01-20 10:00", { billRules: rules({ statuses }) });
@@ -1108,7 +1130,7 @@ describe("days and statuses of their own", () => {
       rows: [
         { id: heron().id, name: "Heron card", line: "₹850.50 · was due yesterday" },
         { id: kestrel().id, name: "Kestrel card", line: "₹4,250 · due Tuesday" },
-        { id: "wren", name: "Wren card", line: "₹4,250" },
+        { id: "wren", name: "Wren card", line: "About ₹4,250 · its statement hasn't arrived" },
         { id: "crane", name: "Crane card", line: "₹310 · due Fri 26 Feb" },
       ],
       seen: "Payments seen up to 6:30am today.",
@@ -1154,6 +1176,7 @@ describe("days and statuses of their own", () => {
     expect(values).toMatchObject({ billCallDays: [3, 1, 0], billCallLate: true, billImportantDays: 1, billStatuses: BILL_STATUSES });
     expect(billRulesOf(values)).toEqual({ days: [3, 1, 0], late: true, important: 1, statuses: new Map(Object.entries(BILL_STATUSES)) });
     expect(billRulesOf({ ...values, billCallDays: [0, 3, 3], billStatuses: {} })).toMatchObject({ days: [3, 0], statuses: new Map(Object.entries(BILL_STATUSES)) }); // none: the six
+    expect(billRulesOf({ ...values, billCallDays: [] }).days).toEqual([3, 1, 0]); // and no days, the usual ones
     expect(settingsSchema.safeParse({ billCallDays: [-1] }).success).toBe(false);
     expect(settingsSchema.safeParse({ billStatuses: { due: "later" } }).success).toBe(false);
 

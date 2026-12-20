@@ -11,6 +11,9 @@ export type BillMeaning = (typeof BILL_MEANINGS)[number];
 /** The six statuses of docs/bills.md, and what each means: the settings' own until you change them. */
 export const BILL_STATUSES = { upcoming: "list", due: "pay", unseen: "check", paid: "done", settled: "done", carried: "dropped" } as const satisfies Record<string, BillMeaning>;
 
+/** The days before its due day a bill to pay comes back on, unless you name others. */
+export const BILL_CALL_DAYS: readonly number[] = [3, 1, 0];
+
 /** The furthest a bill's days can be from its due day. */
 const BILL_DAYS_MAX = 31;
 
@@ -79,8 +82,8 @@ export const settingsSchema = z.object({
   closeDoneRunsAfterSeconds: z.number().int().min(0).max(86_400).default(60),
   /** An address that lists your bills as JSON (docs/bills.md): each unpaid one stays under Needs you until it says it is paid. Empty: none. */
   billsUrl: z.string().default(""),
-  /** The days before its due day when a bill to pay comes back, in the morning (0: the day itself). It also goes out when it arrives. */
-  billCallDays: z.array(z.number().int().min(0).max(BILL_DAYS_MAX)).default([3, 1, 0]),
+  /** The days before its due day when a bill to pay comes back, in the morning (0: the day itself). It also goes out when it arrives. Empty: 3, 1 and 0. */
+  billCallDays: z.array(z.number().int().min(0).max(BILL_DAYS_MAX)).default([...BILL_CALL_DAYS]),
   /** And each day it is late. */
   billCallLate: z.boolean().default(true),
   /** From this many days before its due day a bill is important (one more ping if unopened), and no put-off sleeps through its calls. */
