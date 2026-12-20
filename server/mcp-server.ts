@@ -12,7 +12,7 @@
 // on every plugin restart. The bridge reads the port and token from 0600 files
 // on each request, so open sessions keep working across restarts.
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -61,6 +61,17 @@ export const MCP_SERVER_NAME = "hopkins";
  */
 export const THREAD_AGENT_MARKER = "hopkins-thread";
 export const THREAD_KEY_ENV = "HOPKINS_THREAD_KEY";
+
+/** A short, one-way name for a key, so the conversation can say which key it was made with. */
+export function threadKeyId(key: string): string {
+  return createHash("sha256").update(key).digest("hex").slice(0, 16);
+}
+
+/** Who asked: the agent's id ("" for one that named the conversation without its key), and whether it showed the key. */
+interface Caller {
+  id: string;
+  keyed: boolean;
+}
 
 export const SERVER_INSTRUCTIONS =
   "hopkins keeps the user's reminders and brings each one back in the Paseo app when it is due. " +
@@ -189,7 +200,7 @@ export class HopkinsMcpServer {
 
   /**
    * The `mcpServers` entry for one agent session: the bridge, run by the daemon's own Node.
-   * Only the conversation's entry carries its key (Paseo hands it to the provider over stdin).
+   * Only the conversation's entry carries its key (Paseo hands it to the provider, never on a command line).
    */
   configFor(agentId: string): { type: "stdio"; command: string; args: string[]; env?: Record<string, string>; alwaysLoad: boolean } {
     const entry = { type: "stdio" as const, command: process.execPath, args: [path.join(this.dataDir, BRIDGE_FILE), agentId], alwaysLoad: true };
@@ -211,11 +222,11 @@ export class HopkinsMcpServer {
    * Who is asking. An agent's own name is taken as given (it only labels what that agent sets),
    * but naming the conversation, by its marker or its id, counts only with its key.
    */
-  private callerOf(req: http.IncomingMessage): string {
+  private callerOf(req: http.IncomingMessage): Caller {
     const thread = this.threadId();
-    if (matches(req.headers["x-hopkins-thread-key"], this.threadKey)) return thread ?? THREAD_AGENT_MARKER;
+    if (matches(req.headers["x-hopkins-thread-key"], this.threadKey)) return { id: thread ?? THREAD_AGENT_MARKER, keyed: true };
     const named = String(req.headers["x-hopkins-agent"] ?? "");
-    return named === THREAD_AGENT_MARKER || (thread !== null && named === thread) ? "" : named;
+    return { id: named === THREAD_AGENT_MARKER || (thread !== null && named === thread) ? "" : named, keyed: false };
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -244,21 +255,21 @@ export class HopkinsMcpServer {
       sendJson(res, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
       return;
     }
-    const agentId = this.callerOf(req);
+    const caller = this.callerOf(req);
     if (Array.isArray(message)) {
-      const responses = (await Promise.all(message.map((m) => this.dispatch(m as JsonRpcMessage, agentId)))).filter(
+      const responses = (await Promise.all(message.map((m) => this.dispatch(m as JsonRpcMessage, caller)))).filter(
         (r): r is JsonRpcResponse => r !== null,
       );
       if (responses.length === 0) res.writeHead(202).end();
       else sendJson(res, responses);
       return;
     }
-    const response = await this.dispatch(message as JsonRpcMessage, agentId);
+    const response = await this.dispatch(message as JsonRpcMessage, caller);
     if (response === null) res.writeHead(202).end();
     else sendJson(res, response);
   }
 
-  async dispatch(message: JsonRpcMessage, agentId: string): Promise<JsonRpcResponse | null> {
+  async dispatch(message: JsonRpcMessage, caller: Caller): Promise<JsonRpcResponse | null> {
     const isRequest = message.id !== undefined && message.id !== null;
     const id = message.id ?? null;
     switch (message.method) {
@@ -289,14 +300,14 @@ export class HopkinsMcpServer {
           },
         };
       case "tools/call":
-        return { jsonrpc: "2.0", id, result: await this.call(message.params ?? {}, agentId) };
+        return { jsonrpc: "2.0", id, result: await this.call(message.params ?? {}, caller) };
       default:
         if (!isRequest) return null; // notifications such as notifications/initialized
         return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${message.method}` } };
     }
   }
 
-  private async call(params: Record<string, unknown>, agentId: string): Promise<unknown> {
+  private async call(params: Record<string, unknown>, caller: Caller): Promise<unknown> {
     const tool = this.tools.find((t) => t.name === params.name);
     if (!tool) return { content: [{ type: "text", text: `Unknown tool: ${String(params.name)}` }], isError: true };
     const parsed = tool.input.safeParse(params.arguments ?? {});
@@ -304,7 +315,10 @@ export class HopkinsMcpServer {
       const problems = parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
       return { content: [{ type: "text", text: `Invalid arguments: ${problems}` }], isError: true };
     }
-    const agent = await this.agentFor(agentId);
+    const found = await this.agentFor(caller.id);
+    // The conversation may have changed while that was looked up: a name is still not enough.
+    // (The tools check who asked before they await anything, so nothing can change after this.)
+    const agent = !caller.keyed && found.id === this.threadId() ? unknownAgent("") : found;
     try {
       const result = await tool.execute(parsed.data, {
         agent: { ...agent, parentAgentId: null, background: false, metadata: {} },
@@ -320,7 +334,7 @@ export class HopkinsMcpServer {
 
   /** The asking agent; its title is looked up when the session opened without one yet. */
   private async agentFor(agentId: string): Promise<AgentInfo> {
-    const known = this.agents.get(agentId) ?? { id: agentId || "unknown", workspaceId: null, cwd: "", title: null, provider: "unknown" };
+    const known = this.agents.get(agentId) ?? unknownAgent(agentId);
     if (known.title || !agentId) return known;
     try {
       const api = this.paseo();
@@ -342,6 +356,11 @@ function toInputSchema(schema: z.ZodType): Record<string, unknown> {
   const json = z.toJSONSchema(schema, { target: "draft-2020-12", unrepresentable: "any" }) as Record<string, unknown>;
   delete json.$schema;
   return json;
+}
+
+/** An agent hopkins has not seen open (or one that named the conversation without its key: ""). */
+function unknownAgent(id: string): AgentInfo {
+  return { id: id || "unknown", workspaceId: null, cwd: "", title: null, provider: "unknown" };
 }
 
 /** A header equal to the secret, compared in constant time. */
