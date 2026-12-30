@@ -138,10 +138,15 @@ function homeward(folder: string | null): string {
   return inside === "" || inside.startsWith("..") || path.isAbsolute(inside) ? "~" : `~/${inside.split(path.sep).join("/")}`;
 }
 
-/** A folder on another computer as this one would have it: what is below the home there is below this one's here. */
-function asHere(folder: string, home: string): string {
+/**
+ * A folder on another computer as this one would have it: what is below the home there is below this one's here.
+ * Null when it has no place here ("D:\photos" on a computer without drives): taken for a path from where hopkins
+ * itself was started, it could count as anything.
+ */
+function asHere(folder: string, home: string): string | null {
   const below = home && folder.startsWith(home) ? folder.slice(home.length) : null;
-  return below !== null && /^([\\/]|$)/.test(below) ? path.join(os.homedir(), ...below.split(/[\\/]/)) : folder;
+  if (below !== null && /^([\\/]|$)/.test(below)) return path.join(os.homedir(), ...below.split(/[\\/]/));
+  return path.isAbsolute(folder) ? folder : null;
 }
 
 function textResult(text: string, structuredContent?: unknown, isError = false): AgentToolResult {

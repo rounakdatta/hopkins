@@ -282,6 +282,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe("a chat on another computer", () => {
@@ -363,7 +364,7 @@ describe("a chat on another computer", () => {
   it("sees the tasks that run there, whoever set them, and none of the others", async () => {
     const { there, home } = await connected();
     const brief = { instructions: "Do it well, and say what you did.", when: "tomorrow 9am" };
-    const here = home.tasks.create({ ...brief, text: "pay the gardener" }, agentSource(home.clock.now()), "personal");
+    const here = home.tasks.create({ ...brief, text: "pay the gardener", cwd: home.dir }, agentSource(home.clock.now()), "personal");
     const on = home.tasks.create({ ...brief, text: "back up heron", place: { computer: HERON, cwd: THERE } }, agentSource(home.clock.now()), "personal");
     if (!here.ok || !on.ok) throw new Error("not created");
     const list = (await there.call("hopkins_task", { action: "list" })).text;
@@ -380,6 +381,7 @@ describe("a chat on another computer", () => {
 
   it("counts as work or personal by its folder there: below the home there is below the one here", async () => {
     const home = main();
+    vi.spyOn(process, "cwd").mockReturnValue(path.join(os.homedir(), "work", "tools")); // wherever hopkins itself was started
     for (const [cwd, text] of [[`${THERE}/work/api`, "a"], [`${THERE}/projects`, "b"], ["/home/annette/work", "c"], ["C:\\Users\\ann\\work", "d"]] as const) await home.callFrom(THERE, cwd, "hopkins_remind", { text, when: "tomorrow 9am" });
     await home.callFrom("C:\\Users\\ann", "C:\\Users\\ann\\work\\api", "hopkins_remind", { text: "e", when: "tomorrow 9am" });
     expect(home.reminders.list().map((r) => [r.text, r.scope])).toEqual([["a", "work"], ["b", "personal"], ["c", "personal"], ["d", "personal"], ["e", "work"]]);
