@@ -1,10 +1,11 @@
 // What the supervisor knows, as the app and the conversation show it: one line per run, the
 // controls that make sense right now, the run history, and a week in numbers.
 
+import { isAway } from "../shared/computers";
 import type { Task, TaskLiveView } from "../shared/model";
 import { formatWhen } from "../shared/time";
 import type { Config } from "./config";
-import { atPhrase, spanText, waitsOnUser, workedFor } from "./tasks";
+import { atPhrase, atTime, spanText, waitsOnUser, workedFor } from "./tasks";
 
 /** "just now", "4 min ago", "2h 10m ago"; past a day, the time itself. */
 export function ago(at: number, cfg: Config, now: number): string {
@@ -14,10 +15,19 @@ export function ago(at: number, cfg: Config, now: number): string {
   return formatWhen(at, cfg.tz, now, cfg.clock);
 }
 
+/** Its computer is away: that, and since when, is all there is to say about it. */
+function awayLine(task: Task, cfg: Config, now: number): string {
+  const name = task.computer!.name;
+  const how = task.away!.gone ? "is no longer connected to this Paseo" : `has been offline since ${atTime(task.away!.since, cfg, now)}`;
+  if (task.state === "running") return `${name} ${how}; the run may still be going there`;
+  return `Waiting for ${name}, which ${how}`;
+}
+
 export function liveOf(task: Task, cfg: Config, now: number): TaskLiveView | null {
   const at = (t: number) => atPhrase(t, cfg, now);
   const resumes = task.resumes ?? 0;
   const base = { elapsed: null, lastActivity: null, phase: null, commit: null, until: null, step: null, resumes };
+  if (isAway(task) && (task.state === "running" || task.state === "scheduled")) return { ...base, state: "away", line: awayLine(task, cfg, now) };
   if (task.state === "running") {
     const live = task.live;
     const state = live?.state === "quiet" || live?.state === "stalled" ? live.state : "working";
@@ -80,18 +90,21 @@ export interface TaskControls {
 export function controlsOf(task: Task): TaskControls {
   const run = task.agentId ?? task.hold?.agentId ?? null;
   const live = task.live?.state;
+  // Its computer is away: only ending it makes sense (that is done there once it is back); anything
+  // else would have to reach the run, or happens by itself the moment the computer is back.
+  const away = isAway(task) && (task.state === "running" || task.state === "scheduled");
   return {
     // A question (or a stop without a word, which they may want to tell something) takes an answer;
     // not a step only they can do, a permission (allowed or denied in the run), or a pause.
     answer: task.state === "needs-you" && Boolean(task.agentId) && !task.hold,
     stop: task.state === "running" || (task.state === "needs-you" && Boolean(run)) || (task.state === "scheduled" && Boolean(task.hold?.agentId)),
-    pause: task.state === "running" || (task.state === "scheduled" && Boolean(task.hold)),
+    pause: !away && (task.state === "running" || (task.state === "scheduled" && Boolean(task.hold))),
     resume:
-      (task.state === "scheduled" && Boolean(task.hold)) ||
+      (!away && task.state === "scheduled" && Boolean(task.hold)) ||
       // A permission is allowed or denied in the run (and picked up again by itself if its prompt goes away).
       (task.state === "needs-you" && (task.hold?.kind === "paused" || task.hold?.kind === "sign-in" || task.hold?.kind === "prereq" || (task.unreported === true && Boolean(task.agentId)))) ||
       (task.state === "failed" && Boolean(task.agentId) && !task.report),
-    nudge: task.state === "running" && (live === "quiet" || live === "stalled"),
+    nudge: !away && task.state === "running" && (live === "quiet" || live === "stalled"),
   };
 }
 

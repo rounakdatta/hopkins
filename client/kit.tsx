@@ -200,9 +200,9 @@ export function Spinner(props: { color: string; large?: boolean; label?: string 
 }
 
 /** A small label for the exceptional ("work"); personal is the default, so it never gets one. */
-export function Tag(props: { colors: Colors; label: string }) {
+export function Tag(props: { colors: Colors; label: string; a11y?: string }) {
   return (
-    <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6, borderWidth: 1, borderColor: props.colors.border }}>
+    <View {...(props.a11y ? { accessible: true, accessibilityLabel: props.a11y } : {})} style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6, borderWidth: 1, borderColor: props.colors.border }}>
       <Text style={[type.small, { color: props.colors.foregroundMuted }]}>{props.label}</Text>
     </View>
   );

@@ -13,6 +13,7 @@
 // last two minutes), anything hopkins did not start for that task (by Paseo's labels and hopkins's
 // own task store, never by a tab's name), and the hopkins conversation itself.
 
+import { computerKey } from "../shared/computers";
 import type { Delivery, RunRecord, Task } from "../shared/model";
 import { runTitle } from "../shared/runs";
 import type { Config } from "./config";
@@ -21,7 +22,7 @@ import type { Clock } from "./reminders";
 import type { Store } from "./store";
 import type { RunView } from "./task-port";
 import { TASK_LABEL } from "./task-port";
-import type { TaskPort } from "./tasks";
+import type { PortFor, TaskPort } from "./tasks";
 import { THREAD_LABEL } from "./thread-port";
 
 /** A tab in view (or seen this recently) is not closed: someone may be reading it. */
@@ -193,7 +194,8 @@ export class TabCloser {
 
   constructor(
     private readonly store: Store,
-    private readonly port: () => TaskPort | null,
+    /** The way to a task's computer, or null while it cannot be reached: its tabs are closed when it is back. */
+    private readonly port: PortFor,
     private readonly clock: Clock,
     private readonly config: () => Config,
     private readonly log: Logger,
@@ -233,10 +235,10 @@ export class TabCloser {
       return;
     }
     const since = this.store.closeRunsSince(now);
-    const port = this.port();
-    if (!port?.peek || !port.archive) return;
     if (now - this.startedAt < START_HOLD_MS) return;
     const deliveries = this.store.deliveries();
+    /** Computers that did not answer in this pass: the next one asks them again. */
+    const failing = new Set<string>();
     let closed = 0;
     for (const task of this.store.tasks()) {
       if (closed >= PER_PASS) break;
@@ -247,13 +249,15 @@ export class TabCloser {
       if (runs.length === 0) continue;
       const due = closeDueAt(task, deliveries, this.focus.get(task.id), graceMs);
       if (due === null || now < due) continue;
+      const port = this.port(task);
+      if (!port?.peek || !port.archive) continue;
       for (const run of runs) {
-        if (closed >= PER_PASS) break;
+        if (closed >= PER_PASS || failing.has(computerKey(task))) break;
         if (now - (this.lastLook.get(run.agentId) ?? 0) < LOOK_AGAIN_MS) continue;
         this.lastLook.set(run.agentId, now);
         const result = await this.decide(task.id, run.agentId, port);
         if (result === "closed") closed += 1;
-        if (result === "error") return;
+        if (result === "error") failing.add(computerKey(task));
       }
     }
   }

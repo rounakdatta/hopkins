@@ -2,6 +2,7 @@
 // headline, the badge count and the timeline all come from here, so they always agree.
 
 import type { SeriesItem, TodayItem, TodayView } from "../shared/model";
+import { joinList } from "../shared/series";
 
 export type TaskItem = TodayView["tasks"][number];
 
@@ -40,7 +41,8 @@ export function upcoming(view: TodayView): Upcoming[] {
   const tasks: Upcoming[] = view.tasks
     .filter((t) => (t.state === "scheduled" && !starting(t)) || (t.state === "needs-you" && t.live?.state === "paused"))
     // Queued goes as soon as there is room; paused waits for them, after everything with a time.
-    .map((task) => ({ kind: "task", at: task.live?.state === "queued" ? view.generatedAt : task.live?.state === "paused" ? Number.MAX_SAFE_INTEGER : task.dueAt, task }));
+    // One whose computer is offline goes the moment that is back: it sits with the queued ones, at the top.
+    .map((task) => ({ kind: "task", at: task.live?.state === "queued" || task.live?.state === "away" ? view.generatedAt : task.live?.state === "paused" ? Number.MAX_SAFE_INTEGER : task.dueAt, task }));
   const series: Upcoming[] = (view.series ?? [])
     .filter((s) => s.state === "paused" || s.nextAt !== null)
     .map((s) => ({ kind: "series", at: s.state === "paused" ? Number.MAX_SAFE_INTEGER : s.nextAt!, series: s }));
@@ -70,6 +72,7 @@ export function said(entry: Upcoming): string {
   const time = (entry.kind === "reminder" ? entry.item.time : entry.task.time) ?? null;
   if (!day || !time) return `${text}, ${entry.kind === "reminder" ? entry.item.when : entry.task.when}`;
   if (entry.kind === "task" && entry.task.live?.state === "queued") return `${text}, when there is room`;
+  if (entry.kind === "task" && entry.task.live?.state === "away") return `${text}, when ${entry.task.computer?.name ?? "its computer"} is back`;
   if (entry.kind === "task" && entry.task.live?.state === "paused") return `${text} (paused)`;
   if (day === "Today") return `${text} at ${time}`;
   return `${text}, ${day === "Tomorrow" ? "tomorrow" : day} at ${time}`;
@@ -94,7 +97,13 @@ export function headline(view: TodayView): { title: string; detail: string | nul
           : `${counted(tasks, "task needs", "tasks need")} you.`;
     return { title: sentenceCase(title), detail: next ? `Then: ${said(next)}.` : null };
   }
-  const running = view.tasks.filter((t) => t.state === "running");
+  const underWay = view.tasks.filter((t) => t.state === "running");
+  // On a computer that is offline nobody can say it is being worked on.
+  const running = underWay.filter((t) => t.live?.state !== "away");
+  if (running.length === 0 && underWay.length > 0) {
+    const names = [...new Set(underWay.map((t) => t.computer?.name ?? "its computer"))];
+    return { title: `${sentenceCase(joinList(names))} ${names.length === 1 ? "is" : "are"} offline.`, detail: `${underWay.length === 1 ? underWay[0]!.text : sentenceCase(number(underWay.length)) + " tasks"} may still be going there.` };
+  }
   if (running.length > 0) {
     const title = running.length === 1 ? `Working on it: ${running[0]!.text}.` : `Working on ${number(running.length)} tasks.`;
     return { title, detail: next ? `Then: ${said(next)}.` : null };
@@ -181,7 +190,8 @@ export function seriesMeta(s: Pick<SeriesItem, "repeat" | "times" | "state">, wi
  * How its last run went, in a few words: "last run 11am: all healthy", "skipped 9pm: the previous run
  * was still going", "running since 4pm". Null before its first run.
  */
-export function seriesLast(s: Pick<SeriesItem, "last" | "running">): { text: string; tone: "muted" | "warning"; icon: string } | null {
+export function seriesLast(s: Pick<SeriesItem, "last" | "running"> & Partial<Pick<SeriesItem, "computer">>): { text: string; tone: "muted" | "warning"; icon: string } | null {
+  if (s.running?.away) return { text: `started ${s.running.since}; ${s.computer?.name ?? "its computer"} is offline now`, tone: "muted", icon: "CloudOff" };
   if (s.running) return { text: `running since ${s.running.since}`, tone: "muted", icon: "Play" };
   const last = s.last;
   if (!last) return null;

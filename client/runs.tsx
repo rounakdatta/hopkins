@@ -8,13 +8,15 @@ import { useSubscription } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { runsWatch } from "../shared/rpc";
 import { allAtWork, filterRuns, groupRuns, runAsks, runLabel, runLine, runsHeadline, type Run, type RunsView } from "../shared/runs";
+import type { OpenAgent } from "./cards";
 import { Button, Card, Fold, Rows, Section, Spinner, type } from "./kit";
+import { clip } from "./places";
 import { space, tabular, type Colors } from "./theme";
 
 /** A filter earns its place once the list is longer than a glance. */
 const FILTER_FROM = 8;
 
-export function RunsList(props: { colors: Colors; phone: boolean; switcher: ReactNode; openAgent: ((agentId: string) => void) | null }) {
+export function RunsList(props: { colors: Colors; phone: boolean; switcher: ReactNode; openAgent: OpenAgent }) {
   const { colors, phone } = props;
   const [view, setView] = useState<RunsView | null>(null);
   const subscription = useSubscription(runsWatch, {}, setView);
@@ -160,7 +162,7 @@ function RunMeta(props: { colors: Colors; run: Run; text: string; warning: boole
   );
 }
 
-function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => void) | null; inDay?: boolean }) {
+function RunRow(props: { run: Run; colors: Colors; open: OpenAgent; inDay?: boolean }) {
   const { run, colors } = props;
   const [hover, setHover] = useState(false);
   const line = runLine(run);
@@ -170,9 +172,9 @@ function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => v
     <View>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${run.title}: ${line.text && run.state !== "done" ? line.text : run.state === "needs-you" && run.unreported ? "stopped without saying how it went" : STATE_WORDS[run.state]}, ${run.when}. ${open ? "Open the run" : ""}`.trim()}
+        accessibilityLabel={`${run.title}: ${line.text && run.state !== "done" ? line.text : run.state === "needs-you" && run.unreported ? "stopped without saying how it went" : STATE_WORDS[run.state]}, ${run.when}${run.computer ? `, on ${run.computer.name}` : ""}. ${open ? "Open the run" : ""}`.trim()}
         disabled={!open}
-        onPress={() => open?.(run.agentId)}
+        onPress={() => open?.(run.agentId, run.computer?.id)}
         onHoverIn={() => setHover(true)}
         onHoverOut={() => setHover(false)}
         style={{
@@ -188,6 +190,7 @@ function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => v
         <View style={{ flex: 1, gap: 4 }}>
           <Text style={[type.small, tabular, { color: colors.foregroundMuted, fontWeight: "600", letterSpacing: 0.2 }]} numberOfLines={1}>
             {props.inDay ? run.time : runLabel(run)}
+            {run.computer ? ` · ${clip(run.computer.name, 24)}` : ""}
           </Text>
           <Text style={[type.title, { color: colors.foreground, fontWeight: asks ? "600" : "400" }]} numberOfLines={2}>
             {run.title}
@@ -203,7 +206,7 @@ function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => v
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.s, paddingHorizontal: space.l, paddingBottom: space.m, marginTop: -space.s }}>
           <Text style={[type.small, { color: colors.foregroundMuted }]}>Earlier tries:</Text>
           {run.tries.map((t) => (
-            <Pressable key={t.agentId} accessibilityRole="link" accessibilityLabel={`Open the earlier try of ${run.title} from ${t.time}`} onPress={() => open(t.agentId)} hitSlop={8}>
+            <Pressable key={t.agentId} accessibilityRole="link" accessibilityLabel={`Open the earlier try of ${run.title} from ${t.time}`} onPress={() => open(t.agentId, run.computer?.id)} hitSlop={8}>
               <Text style={[type.small, tabular, { color: colors.accent, textDecorationLine: "underline" }]}>{t.time.replace(/^today /, "")}</Text>
             </Pressable>
           ))}
@@ -217,7 +220,7 @@ function RunRow(props: { run: Run; colors: Colors; open: ((agentId: string) => v
  * A recurring task is one entry in Runs: under it, the repeat and how many runs it has had, and its
  * other runs folded away (newest first), each one tap from its conversation.
  */
-function SeriesRuns(props: { run: Run; colors: Colors; open: ((agentId: string) => void) | null }) {
+function SeriesRuns(props: { run: Run; colors: Colors; open: OpenAgent }) {
   const { run, colors, open } = props;
   const [shown, setShown] = useState(false);
   const earlier = run.earlier ?? [];
@@ -237,7 +240,7 @@ function SeriesRuns(props: { run: Run; colors: Colors; open: ((agentId: string) 
       </View>
       {shown
         ? earlier.map((e) => (
-            <Pressable key={e.id} accessibilityRole="link" disabled={!open} accessibilityLabel={`${run.title}, the run from ${e.when}: ${STATE_WORDS[e.state]}. ${open ? "Open it" : ""}`.trim()} onPress={() => open?.(e.agentId)} hitSlop={4}>
+            <Pressable key={e.id} accessibilityRole="link" disabled={!open} accessibilityLabel={`${run.title}, the run from ${e.when}: ${STATE_WORDS[e.state]}. ${open ? "Open it" : ""}`.trim()} onPress={() => open?.(e.agentId, run.computer?.id)} hitSlop={4}>
               <Text style={[type.small, { color: colors.foregroundMuted }]} numberOfLines={2}>
                 <Text style={[tabular, { color: open ? colors.accent : colors.foregroundMuted }]}>{e.when.replace(/^today /, "")}</Text>
                 {` · ${STATE_WORDS[e.state]}${e.report && e.state !== "running" ? `: ${e.report}` : ""}`}

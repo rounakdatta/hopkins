@@ -12,6 +12,7 @@ import { card as checkinCard, CheckIns } from "./checkins";
 import { localDateOf, zonedToInstant } from "../shared/time";
 import { hopkinsSettings, settingsSchema, type HopkinsSettings } from "../shared/settings";
 import { Backfill } from "./backfill";
+import { Computers } from "./computers";
 import { billWords } from "./bill-view";
 import { Bills } from "./bills";
 import { resolveConfig, scopeFor, type Config } from "./config";
@@ -21,13 +22,13 @@ import { AnthropicLlm, patient, readCredentials, sleepFor } from "./llm";
 import { Retries } from "./retry";
 import { HopkinsMcpServer, MCP_SERVER_NAME, THREAD_AGENT_MARKER } from "./mcp-server";
 import { LiveNoticer, Suggestions } from "./noticing";
-import { PaseoLink } from "./paseo-link";
+import { openThere, PaseoLink } from "./paseo-link";
 import { Recaps } from "./recaps";
 import { Reminders, systemClock, type Clock } from "./reminders";
 import { Scheduler } from "./scheduler";
 import { PaseoTaskPort, TASK_LABEL } from "./task-port";
 import { TabCloser } from "./tab-closer";
-import { TaskRunner, Tasks } from "./tasks";
+import { TaskRunner, Tasks, type On, type PortFor } from "./tasks";
 import { SeriesBook } from "./series";
 import { fileSignals, hostProbe } from "./signals";
 import { HostPrereqs } from "./prereqs";
@@ -82,10 +83,37 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
   // Tasks: "at 8pm, do X". They start from the scheduler's tick and report through the queue.
   const tasks = new Tasks(store, reminders, clock, getConfig);
   const taskPort = new PaseoTaskPort(link);
+  // The other computers connected to this Paseo: a task can be set to run on one (docs/design/computers.md).
+  const computers = new Computers({
+    origin: () => (link.connected ? link.daemon : null),
+    open: openThere,
+    now: () => clock.now(),
+    log,
+    // Back in reach: what went on there meanwhile is read, and what waited for it starts at once.
+    onReady: (id) => {
+      runner.recover({ computer: { id, name: "" } });
+      void scheduler.tick();
+    },
+    onChange: () => changed(),
+    // What Paseo's hooks tell of a run here (below), a run there tells as it happens.
+    onRunEvent: (id, agentId, event, provider) => {
+      const on: On = { computer: { id, name: "" } };
+      if (!runner.isTaskAgent(agentId, on)) return;
+      if (event === "turn-started") return runner.onResumed(agentId, false);
+      if (event === "permission-settled") return runner.onResumed(agentId, true);
+      if (event === "turn-completed" && provider) runner.providerWorks(provider, on);
+      runner.onTurnFinished(agentId, event === "turn-stopped");
+    },
+    onRename: (id, name) => {
+      if (store.renameComputer(id, name)) store.save();
+    },
+  });
+  /** The way to the computer a task runs on: hopkins's own connection, or the one to another computer. */
+  const portFor: PortFor = (on) => (on.computer ? computers.port(on.computer.id) : link.connected ? taskPort : null);
   const runner = new TaskRunner(
     store,
     tasks,
-    () => (link.connected ? taskPort : null),
+    portFor,
     {
       report: (task, now, retryAt) => {
         // Quiet when healthy (a recurring task that asked for it): a done report that matches is kept
@@ -115,8 +143,9 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     changed();
   });
   runner.series = book;
+  runner.absence = (id) => computers.absence(id);
   // A done task's runs close their tabs (archived: nothing is lost) once its report has reached the user.
-  const closer = new TabCloser(store, () => (link.connected ? taskPort : null), clock, getConfig, log, (agentId) => runner.wasAtWork(agentId));
+  const closer = new TabCloser(store, portFor, clock, getConfig, log, (agentId) => runner.wasAtWork(agentId));
   // How runs are watched: their own records, the host's room, and what a task needs before it starts.
   runner.signals = fileSignals;
   runner.host = hostProbe;
@@ -163,7 +192,10 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       } catch (err) {
         log.error("bills could not be looked at", { error: errorText(err) });
       }
+      // The way to a computer is open as long as hopkins has something to do there, and no longer.
+      computers.want(runner.computersWithWork(now));
       runner.tick(now);
+      computers.follow(runner.runsElsewhere(now));
       digest(now);
       void closer.tick(now).catch((err) => log.warn("closing finished runs' tabs failed", { error: errorText(err) }));
     },
@@ -356,6 +388,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     }
     // Pick up any task run that was under way when hopkins (or its connection) went away.
     runner.recover();
+    computers.start();
     changed();
     nameOldRuns();
   }
@@ -400,6 +433,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     tasks,
     series: book,
     runner,
+    computers,
     conditions,
     checkins,
     billOf: (r) => billWords(store, r, config, clock.now()),
@@ -672,6 +706,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     scheduler.stop();
     bills.stop();
     mcp.stop();
+    computers.stop();
     clearInterval(refresh);
     if (notifyTimer) clearTimeout(notifyTimer);
     unsubscribeStore();

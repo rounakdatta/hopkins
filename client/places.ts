@@ -187,6 +187,9 @@ export function machineLine(view: TodayView): { title: string; detail: string | 
     const next = upcoming(view).find((e) => (e.kind === "task" || e.kind === "series") && !pausedEntry(e));
     return { title: "Idle", detail: next ? `Next: ${said(next)}.` : null };
   }
+  // On a computer that is offline nobody can say it is being worked on.
+  const away = items.filter((i) => i.live === "away");
+  if (away.length === items.length) return { title: `Waiting for ${away[0]!.computer?.name ?? "a computer"}`, detail: null };
   if (items.length === 1) return { title: "Working on one thing", detail: null };
   return { title: `Working on ${items.length} things`, detail: null };
 }

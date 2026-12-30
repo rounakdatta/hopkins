@@ -1,6 +1,7 @@
 // Every run hopkins started, for the Runs screen; and the one-time naming of the runs that were
 // started before runs had names.
 
+import { whoWasOffline } from "../shared/computers";
 import { runTitle, type Run, type RunsView } from "../shared/runs";
 import { dayLabel, formatWhen, timeLabel } from "../shared/time";
 import type { ArchivedTask, Task } from "../shared/model";
@@ -38,12 +39,14 @@ export function buildRuns(store: Store, cfg: Config, now: number): RunsView {
       ...at(t.startedAt ?? t.dueAt),
       report: shorten(t.report ?? t.error),
       scope: t.scope,
+      ...(t.computer ? { computer: t.computer } : {}),
+      ...(t.state === "missed" && t.away ? { absent: whoWasOffline(t) } : {}),
       ...(live ? { live: live.line, liveState: live.state } : {}),
     });
   }
   for (const a of store.archive()) {
     if (!a.agentId) continue;
-    runs.push({ id: a.id, title: runTitle(a.text), state: a.state, agentId: a.agentId, ...at(a.dueAt), report: shorten(a.report), scope: a.scope });
+    runs.push({ id: a.id, title: runTitle(a.text), state: a.state, agentId: a.agentId, ...at(a.dueAt), report: shorten(a.report), scope: a.scope, ...(a.computer ? { computer: a.computer } : {}) });
   }
   runs.sort((x, y) => y.at - x.at || x.id.localeCompare(y.id));
   return { generatedAt: now, tz: cfg.tz, runs: groupSeriesRuns(runs, store, cfg), metrics: metricsLine(buildMetrics(store.tasks(), now)) };

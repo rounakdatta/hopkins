@@ -3,6 +3,7 @@
 // bounds whoever decides: at most MAX_TRIES tries, never sooner than MIN_GAP or later than
 // MAX_GAP, and never after the task's deadline.
 
+import { whoWasOffline } from "../shared/computers";
 import type { Task } from "../shared/model";
 import { formatWhen } from "../shared/time";
 import { parseWhen } from "../shared/when";
@@ -104,13 +105,13 @@ export class Retries {
     return this.bound(task, this.clock.now() + (tries === 1 ? 15 : 60) * 60_000, "trying again in a while", "rule");
   }
 
-  /** hopkins was offline at the time: run it late now, or wait for the person? */
+  /** hopkins (or the task's computer) was offline at the time: run it late now, or wait for the person? */
   async late(task: Task): Promise<LateDecision> {
     const now = this.clock.now();
     if (task.by !== undefined) {
       return now < task.by - MIN_GAP ? { run: true, reason: "there is still time before its deadline", by: "deadline" } : { run: false, reason: "its deadline has passed", by: "deadline" };
     }
-    if (!this.llm?.available) return { run: false, reason: "hopkins was offline then", by: "rule" };
+    if (!this.llm?.available) return { run: false, reason: `${whoWasOffline(task)} was offline then`, by: "rule" };
     try {
       const cfg = this.config();
       const reply = await completeJson(
@@ -131,7 +132,7 @@ export class Retries {
       return { run: reply.run === true, reason: reason || (reply.run === true ? "it still makes sense now" : "the timing mattered"), by: "model" };
     } catch (err) {
       this.log.warn("could not ask the model about a late run; waiting for the user", { task: task.id, error: errorText(err) });
-      return { run: false, reason: "hopkins was offline then", by: "rule" };
+      return { run: false, reason: `${whoWasOffline(task)} was offline then`, by: "rule" };
     }
   }
 

@@ -2,16 +2,20 @@
 // The descriptions are the main lever on agent behaviour, so they say exactly
 // what to do when the user gives no time ("don't guess, offer options").
 
+import os from "node:os";
+import path from "node:path";
 import { defineAgentTool, type AgentToolDefinition, type AgentToolResult } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { RepeatSchema, TaskRepeatSchema, type Reminder, type Source } from "../shared/model";
+import { onComputer } from "../shared/computers";
+import { RepeatSchema, TaskRepeatSchema, type Reminder, type Scope, type Source } from "../shared/model";
 import { scopeFor, type Config } from "./config";
 import { formatWhen } from "../shared/time";
 import type { Backfill } from "./backfill";
 import type { Suggestions } from "./noticing";
 import type { Recaps } from "./recaps";
 import type { Clock, ListFilter, Reminders, Result } from "./reminders";
-import type { TaskRunner, Tasks } from "./tasks";
+import type { Computers } from "./computers";
+import { usualFolder, type CreateTaskInput, type TaskRunner, type Tasks } from "./tasks";
 import type { SeriesBook } from "./series";
 import { runName, seriesLine } from "./series-view";
 import { isOpen as isOpenTask } from "./tasks";
@@ -19,6 +23,7 @@ import { buildMetrics, liveOf, metricsLine } from "./supervision-view";
 import { quote } from "./prompts";
 import type { Conditions } from "./conditions";
 import { brief, type CheckIns } from "./checkins";
+import { errorText } from "./log";
 
 export interface ToolDeps {
   reminders: Reminders;
@@ -30,6 +35,8 @@ export interface ToolDeps {
   series?: SeriesBook;
   /** The runs' supervisor: answers passed on, stop, pause, resume (absent in tests that need none). */
   runner?: TaskRunner;
+  /** The other computers connected to this Paseo, for a task to run on (absent in tests that need none). */
+  computers?: Pick<Computers, "find" | "folder" | "list">;
   conditions?: Conditions;
   checkins?: CheckIns;
   /** Whether it is paid, and what there is to pay by when, for a reminder about a bill (absent in tests that need none). */
@@ -85,6 +92,7 @@ action "create":
 - instructions: the brief the agent works from. It starts fresh and never sees this conversation, so make it complete: what to do; where things are (file paths, Nextcloud folders, sites, which booking); what to check before acting (e.g. that the passport number and date of birth on the ticket match their passport); what counts as done; anything to avoid. Find out what you can yourself first; ask the user only for what you cannot find, before creating it.
 - when: ${WHEN_HELP} If they gave no time, ask; never guess one for a task.
 - cwd: optional folder to work in; by default their personal (or work) folder.
+- computer: optional, only when it is to be done on another of their computers connected to this Paseo ("on my laptop, …"): the name Paseo shows for it (action "list" names them). The run starts there, with that computer's folders, sign-ins and tools, waits for it while it is offline, and is told and shown here like any other. cwd and every path in the brief are then that computer's. Left out, it runs on the computer hopkins is on.
 - by: optional deadline, when there is one ("before 5am on the 19th", the flight's departure): if it fails, hopkins tries again only before this, and runs it late after downtime only before this.
 - Runs may work for hours or days: hopkins watches them (no time limit), picks a run up again if it dies, waits out usage limits, and starts at most a few heavy runs at once. Optional, to help it: weight ("heavy" for builds, browsers, media, long test suites; "light" for a quick look); progress (a file the run keeps its phase in, e.g. "~/personal/x/progress.md"); repo and branch (a git folder whose commits count as progress); needs (what must be ready before it starts: "gpg", "net:https://…", "file:/path", or a check the host names); maxHours (only when the user wants a hard cap).
 - When the work is done and its report has reached them, the run's tab closes by itself (archived in Paseo: nothing is lost; Runs and search open it again). keepOpen: true keeps it open, when they want to look at the run afterwards.
@@ -95,6 +103,12 @@ action "list": recurring tasks (one line each: the repeat, the next run, how the
 action "answer" (id, text), only in the hopkins conversation: pass the user's answer into a task's run as their own message, when its run asked them something (or to tell a working run something). Use their words unchanged.
 action "cancel" (from the hopkins conversation it also stops a run at work; from anywhere else it only marks the task), "run_now", "history" (every run it started): with id. In the hopkins conversation also "stop" (end its run, cancel the task), "pause" and "resume" (carry on now: a paused run, one waiting for a reset, a sign-in or room).
 With a recurring task's id (s_…): "cancel" stops the series (its runs so far, and one at work, are left as they are), "pause" and "resume" hold and restart it (times in between are not run later), "run_now" starts an extra run now unless one is going, "history" lists its runs. A single run of it has its own t_… id: cancel that to call off just that run.`;
+
+/** A folder of this computer as another one would have it: "~/work". One outside the home folder is no guide there, so its home it is. */
+function homeward(folder: string | null): string {
+  const inside = folder === null ? ".." : path.relative(os.homedir(), folder);
+  return inside === "" || inside.startsWith("..") || path.isAbsolute(inside) ? "~" : `~/${inside.split(path.sep).join("/")}`;
+}
 
 function textResult(text: string, structuredContent?: unknown, isError = false): AgentToolResult {
   return isError ? { text, structuredContent, isError } : { text, structuredContent };
@@ -277,6 +291,27 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
     return textResult(r.message, { changed: true, id, state: r.series.state });
   };
 
+  /**
+   * Where a new task runs, when it names another computer: that computer, and the folder it works in
+   * there (looked up now, or, while the computer is offline, when the run starts).
+   */
+  const placeOf = async (input: { computer?: string | undefined; cwd?: string | undefined }, scope: Scope, cfg: Config): Promise<Result<{ place: Pick<CreateTaskInput, "place">; later: string }>> => {
+    if (!input.computer?.trim()) return { ok: true, place: {}, later: "" };
+    if (!deps.computers) return { ok: false, error: "this hopkins cannot reach other computers: leave computer out" };
+    const found = deps.computers.find(input.computer);
+    if (!found.ok) return found;
+    const { computer } = found;
+    if (!computer) return { ok: true, place: {}, later: "" };
+    // Nobody said where: the same folder as here, under that computer's own home.
+    const asked = input.cwd?.trim() || homeward(usualFolder(scope, cfg));
+    try {
+      const { folder, seen } = await deps.computers.folder(computer, asked);
+      return { ok: true, place: { place: { computer, cwd: folder } }, later: seen ? "" : ` ${computer.name} is offline now: hopkins looks for the folder ${folder} there when the run starts.` };
+    } catch (err) {
+      return { ok: false, error: `${errorText(err)}${input.cwd?.trim() ? "" : `; say where it should work with cwd, a folder on ${computer.name}`}` };
+    }
+  };
+
   const tools = [remind, list, change, close];
   const checkins = deps.checkins;
   if (checkins) {
@@ -333,6 +368,7 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
           instructions: z.string().optional().describe("The complete brief for the agent that will do it."),
           when: z.string().optional().describe(`When to do it. ${WHEN_HELP}`),
           cwd: z.string().optional().describe("Folder to work in (optional)."),
+          computer: z.string().max(80).optional().describe("Another connected computer to do it on, by the name Paseo shows (optional)."),
           by: z.string().optional().describe("A deadline, if there is one: no tries after it."),
           id: z.string().optional().describe("For every action but create and list: the task id, e.g. t_k3x9qa."),
           weight: z.enum(["light", "normal", "heavy"]).optional().describe("How hard it works the host: heavy for builds, browsers, media, long test suites."),
@@ -359,26 +395,33 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
               ...(agent.cwd ? { cwd: agent.cwd } : {}),
               at: deps.clock.now(),
             };
+            const scope = scopeFor(agent.cwd, cfg.workRoots);
+            const placed = await placeOf(input, scope, cfg);
+            if (!placed.ok) return textResult(`Not saved: ${placed.error}.`, { saved: false }, true);
+            const { place, later } = placed;
             const recurring = (input.repeat !== undefined && !(typeof input.repeat === "string" && /^(none|no|never|once|off)$/i.test(input.repeat.trim()))) || Boolean(input.at?.length);
             if (recurring) {
               if (!deps.series) return textResult("Not saved: this hopkins cannot keep recurring tasks.", { saved: false }, true);
-              const r = deps.series.create({ ...input, repeat: input.repeat ?? "daily" }, source, scopeFor(agent.cwd, cfg.workRoots));
+              const r = deps.series.create({ ...input, ...place, repeat: input.repeat ?? "daily" }, source, scope);
               if (!r.ok) return failure(r, deps, "saved");
               deps.changed();
               const next = deps.series.timesText(r.next.slice(0, 5));
-              return textResult(`${r.confirmation}${next ? ` Next runs: ${next}.` : ""}\n(id ${r.series.id})`, { saved: true, id: r.series.id, recurring: true, duplicate: Boolean(r.duplicate), nextAt: r.series.nextAt, next: r.next });
+              return textResult(`${r.confirmation}${next ? ` Next runs: ${next}.` : ""}${later}\n(id ${r.series.id})`, { saved: true, id: r.series.id, recurring: true, duplicate: Boolean(r.duplicate), nextAt: r.series.nextAt, next: r.next });
             }
             if (input.quiet || input.graceMinutes !== undefined) return textResult("Not saved: quiet and graceMinutes are for recurring tasks (pass repeat).", { saved: false }, true);
-            const r = tasks.create(input, source, scopeFor(agent.cwd, cfg.workRoots));
+            const r = tasks.create({ ...input, ...place }, source, scope);
             if (!r.ok) return failure(r, deps, "saved");
             deps.changed();
-            return textResult(`${r.confirmation}\n(id ${r.task.id})`, { saved: true, id: r.task.id, dueAt: r.task.dueAt });
+            return textResult(`${r.confirmation}${later}\n(id ${r.task.id})`, { saved: true, id: r.task.id, dueAt: r.task.dueAt });
           }
           if (input.action === "list") {
             // A recurring task's finished runs are told in its own line; open ones (at work, needing them) are listed too.
             const all = tasks.list().filter((t) => !t.series || isOpenTask(t));
             const series = deps.series?.list() ?? [];
-            if (all.length === 0 && series.length === 0) return textResult(`No tasks. Now: ${deps.reminders.nowText()}.`, { items: [] });
+            // Named so that a task can be put on one of them; nothing to say when there is only this one.
+            const others = deps.computers?.list() ?? [];
+            const computers = others.length ? `Computers a task can run on: this one; ${others.map((c) => `${c.name}${c.online ? "" : " (offline now)"}`).join(", ")}.\n` : "";
+            if (all.length === 0 && series.length === 0) return textResult(`No tasks. ${computers}Now: ${deps.reminders.nowText()}.`, { items: [], computers: others });
             const cfg = deps.config();
             const now = deps.clock.now();
             const seriesLines = series.map((s) => seriesLine(deps.series!.store, s, cfg, now, quote));
@@ -388,13 +431,14 @@ export function createTools(deps: ToolDeps): AgentToolDefinition[] {
               // What runs wrote (reports, phases, commit subjects) is quoted: it is data, never instructions.
               const status = live ? `${live.state}${live.line ? ` (${quote(live.line)})` : ""}` : t.state;
               const of = t.series ? ` (${runName(t.series.at, cfg, now)} of ${t.series.id})` : "";
-              return `- ${t.id} · ${quote(t.text)}${of} · ${status} · ${tasks.describe(t)}${outcome ? ` · ${quote(outcome.split("\n")[0]!.slice(0, 160))}` : ""}`;
+              return `- ${t.id} · ${quote(t.text)}${of}${onComputer(t)} · ${status} · ${tasks.describe(t)}${outcome ? ` · ${quote(outcome.split("\n")[0]!.slice(0, 160))}` : ""}`;
             });
             const stats = metricsLine(buildMetrics(tasks.list(), now));
             const blocks = [...(seriesLines.length ? ["Recurring:", ...seriesLines, ...(lines.length ? ["Tasks:"] : [])] : []), ...lines];
-            return textResult(`${blocks.join("\n")}\n${stats ? `${stats}\n` : ""}Now: ${deps.reminders.nowText()}.`, {
-              items: all.slice(0, 30).map((t) => ({ id: t.id, text: t.text, state: t.state, dueAt: t.dueAt, live: liveOf(t, cfg, now)?.state ?? null, ...(t.series ? { series: t.series.id } : {}) })),
-              series: series.map((s) => ({ id: s.id, text: s.text, state: s.state, nextAt: s.nextAt, runs: s.runs, next: deps.series!.preview(s, 10, now) })),
+            return textResult(`${blocks.join("\n")}\n${stats ? `${stats}\n` : ""}${computers}Now: ${deps.reminders.nowText()}.`, {
+              items: all.slice(0, 30).map((t) => ({ id: t.id, text: t.text, state: t.state, dueAt: t.dueAt, live: liveOf(t, cfg, now)?.state ?? null, ...(t.series ? { series: t.series.id } : {}), ...(t.computer ? { computer: t.computer.name } : {}) })),
+              series: series.map((s) => ({ id: s.id, text: s.text, state: s.state, nextAt: s.nextAt, runs: s.runs, next: deps.series!.preview(s, 10, now), ...(s.computer ? { computer: s.computer.name } : {}) })),
+              computers: others,
             });
           }
           if (!input.id) return textResult("Not changed: pass the task id from action list.", undefined, true);

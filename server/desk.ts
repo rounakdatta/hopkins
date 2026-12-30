@@ -80,6 +80,7 @@ export function basketBetween(store: Store, cfg: Config, start: number, end: num
       outcome: t.state,
       detail,
       agentId: t.agentId,
+      ...(t.computer ? { computer: t.computer } : {}),
       ...(t.tries?.length ? { tries: t.tries.length } : {}),
       ...(t.costUsd !== undefined ? { costUsd: t.costUsd } : {}),
       scope: t.scope,
@@ -98,6 +99,7 @@ export function basketBetween(store: Store, cfg: Config, start: number, end: num
       outcome: a.state,
       detail: a.report ?? null,
       agentId: a.agentId,
+      ...(a.computer ? { computer: a.computer } : {}),
       ...(a.tries ? { tries: a.tries } : {}),
       ...(a.costUsd !== undefined ? { costUsd: a.costUsd } : {}),
       scope: a.scope,
@@ -172,7 +174,8 @@ export function machineNow(store: Store, cfg: Config, backfill: BackfillState, n
         agentId: t.agentId,
         scope: t.scope,
         line: live?.line || null,
-        live: live?.state === "quiet" || live?.state === "stalled" ? live.state : "working",
+        live: live?.state === "quiet" || live?.state === "stalled" || live?.state === "away" ? live.state : "working",
+        ...(t.computer ? { computer: t.computer } : {}),
       });
     }
   }
@@ -229,7 +232,7 @@ export function comingBetween(store: Store, reminders: Reminders, cfg: Config, n
   for (const t of store.tasks()) {
     // A recurring task's run is its series' card (below), not a card of its own.
     if (t.state !== "scheduled" || t.kind === "check" || t.series || t.dueAt < from || t.dueAt >= end) continue;
-    out.push({ key: `t:${t.id}`, kind: "task", id: t.id, text: t.text, at: t.dueAt, time: timeLabel(t.dueAt, cfg.tz, cfg.clock), repeat: null, projected: false, important: false, asks: false, scope: t.scope });
+    out.push({ key: `t:${t.id}`, kind: "task", id: t.id, text: t.text, at: t.dueAt, time: timeLabel(t.dueAt, cfg.tz, cfg.clock), repeat: null, projected: false, important: false, asks: false, scope: t.scope, ...(t.computer ? { computer: t.computer } : {}) });
   }
   // A recurring task: one card for each day it runs, with that day's times ("11am, 4pm and 9pm").
   for (const series of liveSeries(store)) {
@@ -253,6 +256,7 @@ export function comingBetween(store: Store, reminders: Reminders, cfg: Config, n
         asks: false,
         scope: series.scope,
         series: { id: series.id, times: times.map((t) => timeLabel(t, cfg.tz, cfg.clock)) },
+        ...(series.computer ? { computer: series.computer } : {}),
       });
     }
   }

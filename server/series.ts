@@ -11,12 +11,15 @@
 //   pause of theirs), this time is skipped with a note. A run that asked them something does not
 //   hold the next one back (its run is idle; its question stays answerable). An earlier run's
 //   pending retry gives way to the new run. A retry is never set for after the next run's time.
+// - A series on another computer keeps the same rules: a time its computer cannot be reached at waits
+//   for it within the grace, and is skipped after it. It never runs here instead.
 // - Pause holds the series: the times in between are not run later. Cancel stops what is to come
 //   and never touches past runs or one at work.
 // - Quiet when healthy (opt-in): a done report that matches the series' pattern is kept on its row
 //   and in Runs, and not told. Everything else is told as usual, and a run that needs them never
 //   counts as quiet.
 
+import { computerKey, isAway, onComputer, whoWasOffline } from "../shared/computers";
 import type { Series, SeriesSkip, Source, Task } from "../shared/model";
 import { describeTaskRepeat, joinList, nextTaskOccurrence, normalizeTimes, parseTaskRepeat, upcomingTimes, validateTaskRepeat, type RepeatWords, type TaskRepeat } from "../shared/series";
 import { dayLabel, formatLocalIso, formatWhen, parseLocalIso, timeLabel, toLocal, zonedToInstant } from "../shared/time";
@@ -69,6 +72,7 @@ export function flightOf(task: Task): Flight {
 
 /** Why the next time waits for a run that is still going, in a few words. */
 function goingWhy(task: Task): string {
+  if (isAway(task)) return `${task.computer!.name} was offline, with the previous run ${task.state === "running" ? "on it" : "waiting for it"}`;
   if (task.state === "needs-you" && task.hold?.kind === "paused") return "the previous run is paused";
   if (task.hold?.kind === "sign-in") return "the previous run waits for a sign-in";
   if (task.hold?.kind === "prereq") return "the previous run waits for a step only you can do";
@@ -215,11 +219,11 @@ export class SeriesBook {
       return { ok: false, error: "graceMinutes must be a whole number of minutes from 1 to 1440" };
     }
     // The same series asked for again (same words, same rule) is the one that exists: never a second copy.
-    const same = this.store.series().find((s) => (s.state === "active" || s.state === "paused") && s.text === base.text && s.scope === scope && sameRule(s.repeat as TaskRepeat, repeat));
+    const same = this.store.series().find((s) => (s.state === "active" || s.state === "paused") && s.text === base.text && s.scope === scope && computerKey(s) === (input.place?.computer.id ?? "") && sameRule(s.repeat as TaskRepeat, repeat));
     if (same?.state === "paused") return { ok: false, error: `that recurring task already exists and is paused (${same.id}): resume it (action resume, id ${same.id}) instead of making another` };
     if (same) {
       const next = this.preview(same, 10, now);
-      return { ok: true, series: same, duplicate: true, next, confirmation: `Already set: ${same.text}, ${this.words(same).full}${same.nextAt ? `, next ${this.when(same.nextAt, now)}` : ""}. Nothing was added.` };
+      return { ok: true, series: same, duplicate: true, next, confirmation: `Already set: ${same.text}${onComputer(same)}, ${this.words(same).full}${same.nextAt ? `, next ${this.when(same.nextAt, now)}` : ""}. Nothing was added.` };
     }
     let sid = this.makeId("s");
     for (let i = 0; this.store.getSeries(sid) && i < 1_000; i++) sid = this.makeId("s");
@@ -244,18 +248,19 @@ export class SeriesBook {
       ...(input.keepOpen ? { keepOpen: true } : {}),
       ...(quiet ? { quiet } : {}),
       ...(input.graceMinutes !== undefined ? { graceMinutes: input.graceMinutes } : {}),
+      ...(input.place ? { computer: input.place.computer } : {}),
     };
     this.store.putSeries(series);
     this.backstop(series, now);
     this.store.save();
-    this.store.event("series-set", { id: series.id, scope });
+    this.store.event("series-set", { id: series.id, scope, ...(series.computer ? { computer: series.computer.id } : {}) });
     const next = this.preview(series, 10, now);
     const words = this.words(series);
     return {
       ok: true,
       series,
       next,
-      confirmation: `Recurring task set: ${series.text}, ${words.full}. First run ${this.when(first, now)}; hopkins starts an agent each time and tells you here how it went${quiet ? ", except a healthy report it only keeps on its row" : ""}.`,
+      confirmation: `Recurring task set: ${series.text}, ${words.full}. First run ${this.when(first, now)}; hopkins starts an agent${onComputer(series)} each time and tells you here how it went${quiet ? ", except a healthy report it only keeps on its row" : ""}.`,
     };
   }
 
@@ -270,21 +275,22 @@ export class SeriesBook {
     const dropped = new Map<string, Task[]>();
     const add = <T>(map: Map<string, T[]>, id: string, x: T) => map.set(id, [...(map.get(id) ?? []), x]);
     // Runs made but never started, now past the grace (hopkins went down between making and starting
-    // one): skipped, never run hours late. A retry that could not run in time gives up the same way.
+    // one, or their computer cannot be reached): skipped, never run hours late. A retry that could not
+    // run in time gives up the same way.
     for (const t of this.store.tasks()) {
       if (!t.series || t.state !== "scheduled" || t.hold || t.agentId) continue;
       const s = this.store.getSeries(t.series.id);
       const grace = s ? this.graceMs(s) : DEFAULT_GRACE_MINUTES * 60_000;
       if (now - t.dueAt <= grace) continue;
       if (t.retry) {
-        this.store.putTask({ ...t, state: "failed", retry: undefined, finishedAt: now, updatedAt: now, error: t.error ?? "its retry did not run: hopkins was offline at the time" });
+        this.store.putTask({ ...t, state: "failed", retry: undefined, finishedAt: now, updatedAt: now, error: t.error ?? `its retry did not run: ${whoWasOffline(t)} was offline at the time` });
         this.store.event("series-retry-dropped", { id: t.id, series: t.series.id });
         add(dropped, t.series.id, t);
       } else if (t.attempts === 0) {
         this.store.removeTask(t.id);
         if (s) {
-          const skip = { at: t.series.at, why: "hopkins was offline then" };
-          this.store.putSeries({ ...s, skips: withSkip(s.skips, skip), updatedAt: now });
+          const skip = { at: t.series.at, why: `${whoWasOffline(t)} was offline then` };
+          this.store.putSeries({ ...this.uncounted(s, now), skips: withSkip(s.skips, skip), updatedAt: now });
           add(skipped, s.id, skip);
         }
         this.store.event("series-skipped", { id: t.series.id, why: "offline" });
@@ -309,7 +315,7 @@ export class SeriesBook {
         const s = this.store.getSeries(id);
         if (!s) continue;
         const next = s.state === "active" && s.nextAt !== null ? this.when(s.nextAt, now) : null;
-        for (const t of dropped.get(id) ?? []) this.tell(`${quote(t.text)}: the retry of ${runName(t.series!.at, this.config(), now)} did not run (hopkins was offline then)${next ? `; the next run is ${next}` : ""}.`, now);
+        for (const t of dropped.get(id) ?? []) this.tell(`${quote(t.text)}: the retry of ${runName(t.series!.at, this.config(), now)} did not run (${whoWasOffline(t)} was offline then)${next ? `; the next run is ${next}` : ""}.`, now);
         const told = this.skipNote(s, skipped.get(id) ?? [], now);
         if (told !== s) {
           this.store.putSeries(told);
@@ -331,6 +337,16 @@ export class SeriesBook {
     if (changed) this.store.save();
   }
 
+  /** A run that was made and never started is not one of its runs: `count` gets it back, and a series that ended on it goes on. */
+  private uncounted(s: Series, now: number): Series {
+    if (s.repeat.count === undefined) return s;
+    const runs = Math.max(0, s.runs - 1);
+    if (s.state !== "ended" || s.runs < s.repeat.count) return { ...s, runs };
+    const anchor = parseLocalIso(s.anchor);
+    const next = anchor ? nextTaskOccurrence(anchor, s.repeat as TaskRepeat, Math.max(now, s.doneUpTo), s.tz) : null;
+    return next === null ? { ...s, runs } : { ...s, runs, state: "active", nextAt: next, endedAt: undefined, endedWhy: undefined };
+  }
+
   // --- the backstop ----------------------------------------------------------------------------
   //
   // A pod restart can bring back an older hopkins (the image's), which cannot run a series: the
@@ -340,6 +356,9 @@ export class SeriesBook {
   // the schedule going as one-off tasks, as before series existed. When this release is back, those
   // one-offs (marked by the backstop's words and the series' id) are cancelled, and the series runs
   // on: one schedule, never two.
+  //
+  // A series on another computer has one too, but its brief does no job: an older hopkins knows no
+  // other computers and would do it on this one. It only says that the job waits, and for what.
 
   /** Puts the backstop at the series' next time, or drops it when there is none. True when it changed. */
   private backstop(s: Series, now: number): boolean {
@@ -350,7 +369,7 @@ export class SeriesBook {
       this.store.setBackstop(s.id, null);
       return true;
     }
-    const instructions = backstopBrief(s, this.words(s));
+    const instructions = s.computer ? awayBackstopBrief(s, this.words(s)) : backstopBrief(s, this.words(s));
     if (current && current.dueAt === s.nextAt && current.instructions === instructions) return false;
     // Its own id, never one an ordinary task has (an older hopkins may have run an earlier backstop).
     let id = current?.id ?? this.makeId("t");
@@ -369,7 +388,7 @@ export class SeriesBook {
       createdAt: current?.createdAt ?? now,
       updatedAt: now,
       source: s.source,
-      ...(s.supervise ? { supervise: s.supervise } : {}),
+      ...(s.supervise && !s.computer ? { supervise: s.supervise } : {}),
     });
     return true;
   }
@@ -379,6 +398,8 @@ export class SeriesBook {
    * one-offs that backstop made): handled, so they are not run again. True when the series moved on.
    */
   private caughtUpByOlder(s: Series, now: number): boolean {
+    // On another computer nothing was done meanwhile: its backstop only said so.
+    if (s.computer) return false;
     let latest = s.doneUpTo;
     for (const t of this.store.tasks()) {
       // Only a run that really went, by when it started: one called off (by takeBack, or by them) is
@@ -517,6 +538,7 @@ export class SeriesBook {
       ...(s.model ? { model: s.model } : {}),
       ...(s.thinking ? { thinking: s.thinking } : {}),
       ...(s.keepOpen ? { keepOpen: true } : {}),
+      ...(s.computer ? { computer: s.computer } : {}),
     };
   }
 
@@ -691,6 +713,18 @@ export function backstopBrief(s: Series, words: RepeatWords): string {
     ``,
     `The brief:`,
     s.instructions,
+  ].join("\n");
+}
+
+/**
+ * The same for a series on another computer: an older hopkins would run this here, where the job must
+ * not be done. So it only tells the user, and makes nothing.
+ */
+export function awayBackstopBrief(s: Series, words: RepeatWords): string {
+  const name = s.computer?.name ?? "another computer";
+  return [
+    `${BACKSTOP_HEAD} (series ${s.id}): "${s.text}", ${words.full}, on ${name}. It runs only because an older hopkins came back (after a restart), which cannot start work on another computer. The job must NOT be done on this one.`,
+    `So do nothing: run no command, change no file, make no task or schedule. End at once with the report block, status done, saying: hopkins is back on an older version, which cannot start “${s.text}” on ${name}, so it does not run until hopkins 0.7 or later is back.`,
   ].join("\n");
 }
 

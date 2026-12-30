@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { ArchivedTaskSchema, BackfillStateSchema, DeliverySchema, idleBackfill, ReminderSchema, SeriesSchema, SuggestionSchema, TaskSchema, type ArchivedTask, type BackfillState, type Delivery, type Reminder, type Series, type Suggestion, type Task } from "../shared/model";
+import { ArchivedTaskSchema, BackfillStateSchema, DeliverySchema, idleBackfill, ReminderSchema, SeriesSchema, SuggestionSchema, TaskSchema, type ArchivedTask, type BackfillState, type Computer, type Delivery, type Reminder, type Series, type Suggestion, type Task } from "../shared/model";
 import { BillSchema } from "./bill-feed";
 import { errorText, type Logger } from "./log";
 
@@ -112,6 +112,42 @@ function splitSeries(raw: unknown): { raw: unknown; aside: unknown[] } {
   return { raw: { ...(raw as object), series: keep }, aside };
 }
 
+/**
+ * What runs on other computers (0.7), under a key of its own rather than among the tasks: a hopkins
+ * before 0.7 does not know that a task can belong elsewhere and would run it here. It keeps an
+ * unknown key as it is, so there it is neither run nor lost.
+ */
+interface Elsewhere {
+  tasks: unknown[];
+  series: unknown[];
+  archive: unknown[];
+}
+
+/**
+ * Takes the other computers' records out of the file, one by one. One that cannot be read (a later
+ * release's, or its computer damaged) stays here as it was, never among the tasks of this computer.
+ */
+function splitElsewhere(raw: unknown): { raw: unknown; read: { tasks: Task[]; series: Series[]; archive: ArchivedTask[] }; aside: Elsewhere } {
+  const read = { tasks: [] as Task[], series: [] as Series[], archive: [] as ArchivedTask[] };
+  const aside: Elsewhere = { tasks: [], series: [], archive: [] };
+  if (!raw || typeof raw !== "object" || !("elsewhere" in raw)) return { raw, read, aside };
+  const { elsewhere, ...rest } = raw as { elsewhere?: Partial<Record<keyof Elsewhere, unknown>> };
+  const sort = <T extends { computer?: unknown }>(from: unknown, schema: { safeParse(x: unknown): { success: true; data: T } | { success: false } }, keep: T[], other: unknown[]) => {
+    for (const x of Array.isArray(from) ? from : []) {
+      const r = schema.safeParse(x);
+      if (r.success && r.data.computer) keep.push(r.data);
+      else other.push(x);
+    }
+  };
+  sort(elsewhere?.tasks, TaskSchema, read.tasks, aside.tasks);
+  sort(elsewhere?.series, SeriesSchema, read.series, aside.series);
+  sort(elsewhere?.archive, ArchivedTaskSchema, read.archive, aside.archive);
+  return { raw: rest, read, aside };
+}
+
+const here = (x: { computer?: unknown }) => !x.computer;
+const there = (x: { computer?: unknown }) => Boolean(x.computer);
+
 const STATE_FILE = "state.json";
 const BACKUP_FILE = "state.json.bak";
 const JOURNAL_FILE = "events.jsonl";
@@ -142,6 +178,8 @@ export class Store {
   private aside: unknown[] = [];
   /** Recurring tasks this release could not read, kept as they were (see splitSeries). */
   private seriesAside: unknown[] = [];
+  /** Other computers' records this release could not read, kept as they were (see splitElsewhere). */
+  private elsewhereAside: Elsewhere = { tasks: [], series: [], archive: [] };
   /**
    * Each recurring task's backstop, by series id: a one-off kept out of the task list here (nothing
    * in this release sees it, so nothing shows or starts it) and written into the file's tasks, where
@@ -180,9 +218,14 @@ export class Store {
     for (const candidate of [this.file, this.backup]) {
       if (!fs.existsSync(candidate)) continue;
       try {
-        const { raw: withTasks, aside } = splitTasks(JSON.parse(fs.readFileSync(candidate, "utf8")));
+        const { raw: whole, read: others, aside: othersAside } = splitElsewhere(JSON.parse(fs.readFileSync(candidate, "utf8")));
+        const { raw: withTasks, aside } = splitTasks(whole);
         const { raw, aside: seriesAside } = splitSeries(withTasks);
         this.state = StateSchema.parse(raw);
+        this.state.tasks.push(...others.tasks);
+        this.state.series.push(...others.series);
+        this.state.archive.push(...others.archive);
+        this.elsewhereAside = othersAside;
         delete (this.state as { tasksAside?: unknown }).tasksAside;
         delete (this.state as { seriesAside?: unknown }).seriesAside;
         this.aside = aside;
@@ -197,6 +240,8 @@ export class Store {
         });
         if (aside.length) this.log.warn("some tasks could not be read; they are kept as they are", { count: aside.length });
         if (seriesAside.length) this.log.warn("some recurring tasks could not be read; they are kept as they are", { count: seriesAside.length });
+        const lost = othersAside.tasks.length + othersAside.series.length + othersAside.archive.length;
+        if (lost) this.log.warn("some tasks of other computers could not be read; they are kept as they are, and do not run", { count: lost });
         if (candidate === this.backup) this.log.warn("state restored from backup");
         // What moved to the archive is written at once, so the next start does not move it again. A
         // failed write here must not read as a damaged file (that would move it aside): it waits.
@@ -291,8 +336,22 @@ export class Store {
       clearTimeout(this.lazy);
       this.lazy = null;
     }
-    const tasks = this.dormant.size ? [...this.state.tasks, ...this.dormant.values()] : this.state.tasks;
-    const json = `${JSON.stringify({ ...this.state, tasks, ...(this.aside.length ? { tasksAside: this.aside } : {}), ...(this.seriesAside.length ? { seriesAside: this.seriesAside } : {}) })}\n`;
+    const { tasks, series, archive, ...rest } = this.state;
+    // The keys of this computer hold only its own work; the rest goes under a key an older hopkins leaves alone.
+    const elsewhere: Elsewhere = {
+      tasks: [...tasks.filter(there), ...this.elsewhereAside.tasks],
+      series: [...series.filter(there), ...this.elsewhereAside.series],
+      archive: [...archive.filter(there), ...this.elsewhereAside.archive],
+    };
+    const json = `${JSON.stringify({
+      ...rest,
+      tasks: [...tasks.filter(here), ...this.dormant.values()],
+      series: series.filter(here),
+      archive: archive.filter(here),
+      ...(this.aside.length ? { tasksAside: this.aside } : {}),
+      ...(this.seriesAside.length ? { seriesAside: this.seriesAside } : {}),
+      ...(elsewhere.tasks.length + elsewhere.series.length + elsewhere.archive.length ? { elsewhere } : {}),
+    })}\n`;
     const tmp = `${this.file}.tmp-${process.pid}`;
     const fd = fs.openSync(tmp, "w", 0o600);
     try {
@@ -502,6 +561,7 @@ export class Store {
           ...(t.tries?.length ? { tries: t.tries.length } : {}),
           ...(t.costUsd !== undefined ? { costUsd: t.costUsd } : {}),
           ...(t.series ? { series: { id: t.series.id, at: t.series.at } } : {}),
+          ...(t.computer ? { computer: t.computer } : {}),
         });
       }
       const cutoff = task.updatedAt - ARCHIVE_DAYS * 86_400_000;
@@ -638,6 +698,21 @@ export class Store {
 
   removeTask(id: string): void {
     this.state.tasks = this.state.tasks.filter((t) => t.id !== id);
+  }
+
+  /** Paseo calls a computer something else now: so does every task and series on it. True when any changed. */
+  renameComputer(id: string, name: string): boolean {
+    let changed = false;
+    const rename = <T extends { computer?: Computer | undefined }>(x: T): T => {
+      if (x.computer?.id !== id || x.computer.name === name) return x;
+      changed = true;
+      return { ...x, computer: { ...x.computer, name } };
+    };
+    const tasks = this.state.tasks.map(rename);
+    const series = this.state.series.map(rename);
+    const archive = this.state.archive.map(rename);
+    if (changed) Object.assign(this.state, { tasks, series, archive });
+    return changed;
   }
 
   // --- recurring tasks ---------------------------------------------------------------------

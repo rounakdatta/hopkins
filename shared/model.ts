@@ -142,6 +142,17 @@ export type TaskState = z.infer<typeof TaskStateSchema>;
 export const WeightSchema = z.enum(["light", "normal", "heavy"]);
 export type Weight = z.infer<typeof WeightSchema>;
 
+/**
+ * Another computer connected to this Paseo (0.7): its server id, which stays the same when its
+ * machine or address changes, and the name Paseo showed for it. Nothing here means the computer
+ * hopkins itself runs on.
+ *
+ * On a task or a series it is never dropped when it cannot be read (no `.catch`): without it, the
+ * work of another computer would start on this one. Such a record is set aside whole instead.
+ */
+export const ComputerSchema = z.looseObject({ id: z.string().min(1), name: z.string() });
+export type Computer = z.infer<typeof ComputerSchema>;
+
 /** What the task's creator declared about how its runs are watched. All optional. */
 export const SuperviseSchema = z.looseObject({
   /** A hard cap on how long it may work, in minutes. No cap when absent. */
@@ -241,6 +252,8 @@ export const RunRecordSchema = z.looseObject({
   typedAt: z.number().optional(),
   /** Paseo's time of its latest message when hopkins last checked whose its messages were (newer ones are checked again). */
   seenUserAt: z.number().optional(),
+  /** The user stopped it while its computer could not be reached: hopkins ends it there once it can. */
+  stopOwed: z.boolean().optional(),
 });
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 
@@ -350,6 +363,15 @@ export const TaskSchema = z.looseObject({
   dormant: z.object({ series: z.string() }).optional().catch(undefined),
   /** When hopkins last told the user about this task (an outcome, a retry, a stall, a long wait): a run talked about is never kept quiet. */
   told: z.number().optional().catch(undefined),
+  /** The computer its runs are on, when that is not the one hopkins runs on (0.7). */
+  computer: ComputerSchema.optional(),
+  /**
+   * The last time its computer could not be reached when it had something to do there: since when, and
+   * until when (absent: still); gone: it is no longer connected to this Paseo. Meanwhile nothing is decided about it, except that its deadline passed,
+   * and it never runs on another computer instead. Not a hold: a time that goes by while its computer
+   * is away is a late one, as when hopkins itself was offline. (Read it with shared/computers.ts.)
+   */
+  away: z.looseObject({ since: z.number(), until: z.number().optional(), gone: z.boolean().optional() }).optional().catch(undefined),
 });
 export type Task = z.infer<typeof TaskSchema>;
 
@@ -428,6 +450,8 @@ export const SeriesSchema = z.looseObject({
   /** When it last made a run, and when a skip was last told: a skip is told once after each run made. */
   lastRunAt: z.number().optional(),
   skipToldAt: z.number().optional(),
+  /** The computer it runs on, when that is not the one hopkins runs on (0.7). */
+  computer: ComputerSchema.optional(),
 });
 export type Series = z.infer<typeof SeriesSchema>;
 
@@ -449,6 +473,8 @@ export const ArchivedTaskSchema = z.object({
   costUsd: z.number().min(0).optional(),
   /** One run of a recurring task (0.5.2). */
   series: z.object({ id: z.string(), at: z.number() }).optional(),
+  /** The computer it ran on, when not hopkins's own (0.7). */
+  computer: ComputerSchema.optional(),
 });
 export type ArchivedTask = z.infer<typeof ArchivedTaskSchema>;
 
@@ -555,6 +581,8 @@ export const BasketEntrySchema = z.object({
   series: z
     .object({ id: z.string(), runs: z.array(z.object({ id: z.string(), time: z.string(), outcome: z.string(), detail: z.string().nullable(), agentId: z.string().nullable() })) })
     .optional(),
+  /** A task that ran on another computer: which (absent: hopkins's own). */
+  computer: ComputerSchema.optional(),
 });
 export type BasketEntry = z.infer<typeof BasketEntrySchema>;
 
@@ -572,7 +600,9 @@ export const MachineItemSchema = z.object({
   scope: ScopeSchema.optional(),
   /** A task's run: how it is doing in one line ("3h 12m · last activity 2 min ago"), and whether it is quiet or stalled. */
   line: z.string().nullable().optional(),
-  live: z.enum(["working", "quiet", "stalled"]).optional(),
+  live: z.enum(["working", "quiet", "stalled", "away"]).optional(),
+  /** A task at work on another computer: which (absent: hopkins's own). */
+  computer: ComputerSchema.optional(),
 });
 export type MachineItem = z.infer<typeof MachineItemSchema>;
 
@@ -596,6 +626,8 @@ export const PileCardSchema = z.object({
   scope: ScopeSchema,
   /** A recurring task: one card for its day, with every time it runs that day ("11am, 4pm and 9pm"). */
   series: z.object({ id: z.string(), times: z.array(z.string()) }).optional(),
+  /** A task for another computer: which (absent: hopkins's own). */
+  computer: ComputerSchema.optional(),
 });
 export type PileCard = z.infer<typeof PileCardSchema>;
 
@@ -646,7 +678,7 @@ export type DayPile = z.infer<typeof DayPileSchema>;
 
 /** A task's supervision, as the app shows it. */
 export const TaskLiveViewSchema = z.object({
-  state: z.enum(["working", "quiet", "stalled", "resuming", "limit", "queued", "sign-in", "prereq", "paused", "permission"]),
+  state: z.enum(["working", "quiet", "stalled", "resuming", "limit", "queued", "sign-in", "prereq", "paused", "permission", "away"]),
   /** One line, ready to show: "3h 12m · last activity 2 min ago · phase: build". */
   line: z.string(),
   /** How long it has been working ("3h 12m"), while it runs. */
@@ -739,7 +771,7 @@ export const SeriesItemSchema = z.object({
     })
     .nullable(),
   /** The run at work now, and since when ("4pm"). */
-  running: z.object({ taskId: z.string(), since: z.string() }).nullable(),
+  running: z.object({ taskId: z.string(), since: z.string(), /** Its computer is offline now. */ away: z.boolean().optional() }).nullable(),
   runs: z.number(),
   /** Quiet when healthy: done reports that match are kept here, not told. */
   quiet: z.boolean(),
@@ -750,6 +782,8 @@ export const SeriesItemSchema = z.object({
   skips: z.array(z.object({ when: z.string(), why: z.string(), count: z.number() })).default([]),
   /** Its next few times, for its picked-up card ("4pm, 9pm, tomorrow 1am"). */
   upcoming: z.string().nullable().default(null),
+  /** The computer it runs on, when that is another one (absent: hopkins's own). */
+  computer: ComputerSchema.optional(),
 });
 export type SeriesItem = z.infer<typeof SeriesItemSchema>;
 
@@ -853,6 +887,10 @@ export const TodayViewSchema = z.object({
         runs: z.array(z.object({ when: z.string(), how: z.string(), outcome: z.string().nullable(), why: z.string().nullable(), resumes: z.number() })).optional(),
         /** One run of a recurring task: the series, and the time this run stands for ("4pm"). */
         series: z.object({ id: z.string(), at: z.number(), time: z.string() }).nullable().optional(),
+        /** The computer it runs on, when that is another one (absent: hopkins's own). */
+        computer: ComputerSchema.optional(),
+        /** Missed: whose absence that was, when not hopkins's own ("heron"). */
+        absent: z.string().optional(),
       }),
     )
     .default([]),

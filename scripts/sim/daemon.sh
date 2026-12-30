@@ -17,8 +17,11 @@ OUTFILE="$HK_SUPERVISOR_DIR/daemon.out" # what the launcher prints; the daemon's
 
 recorded_pid() { [ -s "$PIDFILE" ] && cut -d' ' -f1 "$PIDFILE" || true; }
 recorded_pgid() { [ -s "$PIDFILE" ] && cut -d' ' -f2 "$PIDFILE" || true; }
-alive() { local pid; pid="$(recorded_pid)"; [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }
-group_alive() { local pgid; pgid="$(recorded_pgid)"; [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null; }
+# A process that ended but was never collected (a container whose first process collects nobody) still
+# answers `kill -0`: it counts as gone, or every stop would wait its full 25 seconds for a ghost.
+at_work() { ps -A -o pid=,pgid=,stat= | awk -v col="$1" -v id="$2" '$col == id && $3 !~ /^Z/ { found = 1 } END { exit !found }'; }
+alive() { local pid; pid="$(recorded_pid)"; [ -n "$pid" ] && at_work 1 "$pid"; }
+group_alive() { local pgid; pgid="$(recorded_pgid)"; [ -n "$pgid" ] && at_work 2 "$pgid"; }
 
 wait_gone() { # wait_gone <seconds>: until the recorded process and its group are gone
   local i
