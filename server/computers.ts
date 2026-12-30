@@ -163,6 +163,11 @@ export class Computers {
     return !host ? "gone" : host.status === "online" ? "online" : "offline";
   }
 
+  /** This Paseo's own id, once it has said so. */
+  self(): string | null {
+    return this.directory?.self.serverId ?? null;
+  }
+
   private hosts(): HostSummary[] {
     const self = this.directory?.self.serverId;
     return (this.directory?.hosts ?? []).filter((h) => h.serverId && h.serverId !== self && h.status !== "disabled" && h.enabled !== false);
@@ -182,6 +187,12 @@ export class Computers {
   port(id: string): TaskPort | null {
     const link = this.links.get(id);
     return link?.up ? link.port : null;
+  }
+
+  /** The way itself, for more than its runs (callers.ts); null while it is not open. */
+  there(id: string): There | null {
+    const link = this.links.get(id);
+    return link?.up ? link : null;
   }
 
   /** Since when it cannot be reached; null when it can. */

@@ -65,6 +65,9 @@ export interface RemoteDaemon extends DaemonLike {
   getDirectorySuggestions?(options: { query: string; includeDirectories?: boolean; limit?: number }): Promise<{ directories?: string[] }>;
   /** What happens in these conversations, as it happens (it loads none of them). */
   observeTimeline?(agentIds: string[]): Subscription<unknown>;
+  /** Calls a plugin there, and follows one of its subscriptions (its events are the updates). */
+  invokePluginRpc?(pluginId: string, method: string, input: unknown): Promise<unknown>;
+  observePluginRpc?(pluginId: string, method: string, input: unknown): Subscription<unknown>;
 }
 
 /** The way to another computer: the client itself, and Paseo's API over it. */

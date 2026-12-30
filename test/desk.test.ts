@@ -7,7 +7,7 @@ import { basketBetween, basketCounts, basketToday, buildDay, buildDays, comingBe
 import { buildRuns } from "../server/runs";
 import { Tasks } from "../server/tasks";
 import { buildToday } from "../server/today";
-import { DeliverySchema, ReminderSchema, ReminderStateSchema, SuggestionSchema, TaskStateSchema, idleBackfill, type Task } from "../shared/model";
+import { DeliverySchema, ReminderSchema, ReminderStateSchema, SuggestionSchema, TaskStateSchema, idleBackfill, type Delivery, type Task } from "../shared/model";
 import { agentSource, setup } from "./helpers";
 
 const HOUR = 3_600_000;
@@ -139,6 +139,85 @@ describe("history the Week and Month views need", () => {
     expect(t.store.archive()).toHaveLength(1);
     for (let i = 0; i < 101; i++) t.store.putTask(t.task({ id: `t_new${i}`, text: "new", state: "done", dueAt: now - DAY + i, finishedAt: now - DAY + i }));
     expect(t.store.archive().some((a) => a.id.startsWith("t_old"))).toBe(false);
+  });
+
+  it("has room for each computer: whatever is set and cancelled on one, what was done on another stays", () => {
+    const t = rig();
+    const now = t.clock.now();
+    const HERON = { id: "srv_p", name: "heron" };
+    t.store.putTask(t.task({ id: "t_mine", text: "pay the gardener", state: "failed", dueAt: now - DAY, finishedAt: now - DAY, error: "the bank said no" }));
+    t.store.putSeries({ id: "s_mine", text: "water the plants", state: "ended", updatedAt: now - DAY } as never);
+    for (let i = 0; i < 150; i++) {
+      t.store.putTask(t.task({ id: `t_${i}`, text: `noise ${i}`, state: "cancelled", dueAt: now - HOUR + i, computer: HERON }));
+      t.store.putSeries({ id: `s_${i}`, text: `noise ${i}`, state: "cancelled", updatedAt: now - HOUR + i, computer: HERON } as never);
+    }
+    expect(t.store.getTask("t_mine")).toMatchObject({ text: "pay the gardener" });
+    expect(t.store.tasks()).toHaveLength(101);
+    expect(t.store.archive().map((a) => a.id)).toEqual(Array.from({ length: 50 }, (_, i) => `t_${i}`));
+    expect(t.store.series().map((s) => s.id)).toEqual(["s_mine", ...Array.from({ length: 50 }, (_, i) => `s_${100 + i}`)]);
+  });
+
+  it("has room for each computer in the archive too", () => {
+    const t = rig();
+    const now = t.clock.now();
+    const HERON = { id: "srv_p", name: "heron" };
+    const old = (id: string, more: object = {}) => ({ id, text: id, state: "done", scope: "personal", dueAt: now - DAY, finishedAt: now - DAY, agentId: null, ...more });
+    const file = path.join(t.dir, "state.json");
+    t.store.save();
+    const state = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.writeFileSync(file, JSON.stringify({ ...state, archive: [old("t_mine")], elsewhere: { tasks: [], series: [], archive: Array.from({ length: 5_000 }, (_, i) => old(`t_${i}`, { computer: HERON })) } }));
+    t.store.load();
+    expect(t.store.archive()).toHaveLength(5_001);
+    for (let i = 0; i < 101; i++) t.store.putTask(t.task({ id: `t_new${i}`, text: "noise", state: "cancelled", dueAt: now - HOUR + i, computer: HERON }));
+    const ids = t.store.archive().map((a) => a.id);
+    expect(ids).toHaveLength(5_001);
+    expect(ids).toEqual(expect.arrayContaining(["t_mine", "t_1", "t_new0"]));
+    expect(ids).not.toContain("t_0");
+  });
+
+  it("does not let go of a task whose outcome still waits to be told", () => {
+    const t = rig();
+    const now = t.clock.now();
+    const waits: Delivery = { id: "d_1", reminderIds: [], kind: "note", task: { id: "t_night", state: "failed" }, createdAt: now - DAY, state: "pending", attempts: 0 };
+    t.store.putTask(t.task({ id: "t_night", text: "back up the photos", state: "failed", dueAt: now - DAY, finishedAt: now - DAY, error: "the disk is full" }));
+    t.store.putDelivery({ ...waits });
+    const more = (from: number) => {
+      for (let i = from; i < from + 110; i++) t.store.putTask(t.task({ id: `t_${i}`, text: "look at the mail", state: "done", dueAt: now - HOUR + i, finishedAt: now - HOUR + i }));
+    };
+    more(0);
+    expect(t.store.getTask("t_night")).toMatchObject({ error: "the disk is full" });
+    t.store.putDelivery({ ...waits, state: "sent", sentAt: now });
+    more(110);
+    expect(t.store.getTask("t_night")).toBeUndefined();
+    expect(t.store.archive().map((a) => a.id)).toContain("t_night");
+  });
+
+  it("keeps the last 500 reminders that were closed on another computer, and every one closed here", () => {
+    const t = rig();
+    const at = t.clock.now();
+    const closed = (id: string, i: number, computer?: { id: string; name: string }) => t.store.put({ id, text: id, scope: "personal", state: "done", dueAt: null, anchor: null, tz: t.cfg.tz, repeat: null, important: false, createdAt: at + i, updatedAt: at + i, closedAt: at + i, firedCount: 0, snoozes: 0, source: { ...agentSource(at), ...(computer ? { computer } : {}) } } as never);
+    for (let i = 0; i < 510; i++) closed(`r_here${i}`, i);
+    for (let i = 0; i < 510; i++) closed(`r_there${i}`, i, { id: "srv_p", name: "heron" });
+    closed("r_egret", 0, { id: "srv_h", name: "egret" });
+    const kept = t.store.reminders().map((r) => r.id);
+    expect(kept.filter((id) => id.startsWith("r_here"))).toHaveLength(510);
+    expect(kept.filter((id) => id.startsWith("r_there"))).toEqual(Array.from({ length: 500 }, (_, i) => `r_there${i + 10}`));
+    expect(kept).toContain("r_egret");
+    // Nothing is lost: the rest is in the archive.
+    const archive = path.join(t.dir, "archive");
+    expect(fs.readdirSync(archive).filter((f) => f.startsWith("reminders-")).flatMap((f) => fs.readFileSync(path.join(archive, f), "utf8").trim().split("\n")).map((l) => JSON.parse(l).reminder.id)).toEqual(Array.from({ length: 10 }, (_, i) => `r_there${i}`));
+  });
+
+  it("a hopkins that has stopped writes nothing over what a later one saved", () => {
+    const t = rig();
+    t.remind({ text: "call the bank", when: "9pm" });
+    const saved = fs.readFileSync(path.join(t.dir, "state.json"), "utf8");
+    t.store.close();
+    // Something it still had under way ends only now.
+    t.remind({ text: "a late thought", when: "10pm" });
+    t.store.saveSoon();
+    t.store.flush();
+    expect(fs.readFileSync(path.join(t.dir, "state.json"), "utf8")).toBe(saved);
   });
 
   it("is written so an older hopkins still loads the file, only without it", () => {

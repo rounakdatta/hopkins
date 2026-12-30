@@ -166,5 +166,7 @@ export function seriesLine(store: Store, s: Series, cfg: Config, now: number, qu
         ? `skipped ${item.last.when}: ${item.last.line}`
         : `last run ${item.last.when}: ${item.last.outcome}${item.last.line ? ` (${quote(item.last.line)})` : ""}`
       : "no runs yet";
-  return `- ${s.id} · ${quote(s.text)}${onComputer(s)} · repeats ${words.full} · ${state} · ${last} · ${s.runs} ${s.runs === 1 ? "run" : "runs"}${s.quiet ? " · quiet when healthy" : ""}`;
+  // Its runs on schedule, which `count` counts. One started by hand is no such run: next to "last run 8pm: done", "0 runs" was a riddle.
+  const ran = s.runs === 0 ? "" : ` · ${s.runs} ${s.runs === 1 ? "run" : "runs"}`;
+  return `- ${s.id} · ${quote(s.text)}${onComputer(s)} · repeats ${words.full} · ${state} · ${last}${ran}${s.quiet ? " · quiet when healthy" : ""}`;
 }

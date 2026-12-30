@@ -36,12 +36,25 @@ export const RepeatSchema = z
 export const ReminderStateSchema = z.enum(["scheduled", "someday", "fired", "done", "dropped"]);
 export type ReminderState = z.infer<typeof ReminderStateSchema>;
 
+/**
+ * Another computer connected to this Paseo (0.7): its server id, which stays the same when its
+ * machine or address changes, and the name Paseo showed for it. Nothing here means the computer
+ * hopkins itself runs on.
+ *
+ * On a task or a series it is never dropped when it cannot be read (no `.catch`): without it, the
+ * work of another computer would start on this one. Such a record is set aside whole instead.
+ */
+export const ComputerSchema = z.looseObject({ id: z.string().min(1), name: z.string() });
+export type Computer = z.infer<typeof ComputerSchema>;
+
 export const SourceSchema = z.object({
   via: z.enum(["agent", "thread", "today", "import"]),
   agentId: z.string().optional(),
   agentTitle: z.string().optional(),
   workspaceId: z.string().optional(),
   cwd: z.string().optional(),
+  /** The other computer whose chat set it (0.7): that computer's chats see and change it, and what else they set. */
+  computer: ComputerSchema.optional().catch(undefined),
   at: z.number(),
 });
 export type Source = z.infer<typeof SourceSchema>;
@@ -141,17 +154,6 @@ export type TaskState = z.infer<typeof TaskStateSchema>;
 
 export const WeightSchema = z.enum(["light", "normal", "heavy"]);
 export type Weight = z.infer<typeof WeightSchema>;
-
-/**
- * Another computer connected to this Paseo (0.7): its server id, which stays the same when its
- * machine or address changes, and the name Paseo showed for it. Nothing here means the computer
- * hopkins itself runs on.
- *
- * On a task or a series it is never dropped when it cannot be read (no `.catch`): without it, the
- * work of another computer would start on this one. Such a record is set aside whole instead.
- */
-export const ComputerSchema = z.looseObject({ id: z.string().min(1), name: z.string() });
-export type Computer = z.infer<typeof ComputerSchema>;
 
 /** What the task's creator declared about how its runs are watched. All optional. */
 export const SuperviseSchema = z.looseObject({

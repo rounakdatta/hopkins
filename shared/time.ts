@@ -24,6 +24,9 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 
+/** The longest a time or a repeat may be in words. Nobody needs more, and a pattern can take minutes to say no to pages of text. */
+export const MAX_PHRASE = 200;
+
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 function formatter(tz: string): Intl.DateTimeFormat {

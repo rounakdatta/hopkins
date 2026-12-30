@@ -18,7 +18,7 @@ import {
 import type { Reminder } from "../shared/model";
 import { nextOccurrence, type Repeat } from "../shared/recurrence";
 import { addDays, DAY, dayLabel, formatLocalDate, localDateOf, parseLocalIso, weekdayOf, zonedToInstant } from "../shared/time";
-import type { Clock, Result } from "./reminders";
+import { noReminder, type Clock, type Result } from "./reminders";
 import type { Store } from "./store";
 
 /** Over a year of daily answers. */
@@ -216,7 +216,7 @@ export class CheckIns {
     opts: { via: Answer["via"]; occurrence?: number; note?: string },
   ): Result<{ reminder: Reminder; brief: CheckinBrief; confirmation: string }> {
     const current = this.store.get(id);
-    if (!current) return { ok: false, error: `no reminder with id ${id}; use hopkins_reminders to find it` };
+    if (!current) return { ok: false, error: noReminder(id) };
     if (!current.ask) return { ok: false, error: `"${current.text}" is not a check-in; mark it done with hopkins_close_reminder instead` };
     if (current.state === "done" || current.state === "dropped") return { ok: false, error: `"${current.text}" has ended` };
     const value = parseAnswer(current.ask.kind, raw);

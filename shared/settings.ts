@@ -90,6 +90,13 @@ export const settingsSchema = z.object({
   billImportantDays: z.number().int().min(0).max(BILL_DAYS_MAX).default(1),
   /** Each status the feed sends, and what it means. A feed that sends any other is refused whole. Empty: the six of docs/bills.md. */
   billStatuses: z.record(z.string().min(1), z.enum(BILL_MEANINGS)).default({ ...BILL_STATUSES }),
+  /**
+   * More than one computer (docs/design/computers.md). This one's chats use the hopkins on another
+   * computer, and this hopkins keeps nothing itself. The other one has to name this one in `chatsFrom`.
+   */
+  useAnother: z.boolean().default(false),
+  /** The computers connected to this Paseo whose chats may use this hopkins, each by its id or by the name Paseo shows. */
+  chatsFrom: z.array(z.string()).default([]),
   /** Stop delivering (reminders still queue up and arrive when resumed). */
   paused: z.boolean().default(false),
   /** Notice open loops in conversations and suggest them (needs a model key). */

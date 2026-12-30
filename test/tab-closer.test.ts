@@ -13,6 +13,7 @@ import { closeDueAt, deliveredAt, FOCUS_HOLD_MS, hopkinsWrote, ownSentAt, TYPED_
 import { PaseoTaskPort, type RunView } from "../server/task-port";
 import type { Delivery, RunRecord, Task } from "../shared/model";
 import { focusedTask, runLine } from "../shared/runs";
+import { soon } from "./helpers";
 import { HOUR, MIN, Sim, type Step } from "./sim";
 
 vi.setConfig({ testTimeout: 120_000 });
@@ -716,6 +717,12 @@ describe("the rules on their own", () => {
     expect(hopkinsWrote({ id: null, text: "[Request interrupted by user]" })).toBe(true);
     expect(hopkinsWrote({ id: "b9e2dd31-cb6d", text: "also add the photo from Sunday" })).toBe(false);
     expect(hopkinsWrote({ id: null, text: "hopkins, why did you stop?" })).toBe(false);
+    // Between two injected blocks, too; and one that nothing closes is a text like any other, however often it opens.
+    const block = (tag: string) => `<${tag}>a job's notice</${tag}>`;
+    expect(hopkinsWrote({ id: "u-4", text: `${block("system-reminder")}${block("task-notification")}\n${block("system-reminder")}` })).toBe(true);
+    expect(hopkinsWrote({ id: "u-5", text: `${block("system-reminder")} stop there ${block("task-notification")}` })).toBe(false);
+    expect(soon(() => hopkinsWrote({ id: "u-6", text: "<system-reminder>".repeat(20_000) }))).toBe(false);
+    expect(soon(() => hopkinsWrote({ id: "u-7", text: "[Request interrupted".repeat(20_000) }))).toBe(false);
   });
 
   it("what to do with each run", () => {

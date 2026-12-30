@@ -102,13 +102,18 @@ grep -o 'fake-[0-9a-f]\{12\}' ~/.cache/hk-supervisor/home/agents/*/<agentId>.jso
 
 ## Two computers
 
-`two-computers.mjs` proves tasks on another computer for real: two isolated Paseos on this machine, linked with `paseo host add`, hopkins on the first and only fake agents on the second, which has a home folder of its own. It starts runs over there, answers one, types into one, restarts hopkins under one, kills the second computer under two, brings it back, and checks every step against what the fake agents themselves wrote down. About five minutes.
+Two trials, each with two isolated Paseos on this machine, linked with `paseo host add`: hopkins keeps things on the first ("here"), and the second ("the attic") has a home folder of its own. Every step is checked against what the fake agents themselves wrote down. `two.mjs` is what they share.
+
+- `two-runs.mjs`: tasks on the other computer, which has no hopkins. It starts runs over there, answers one, types into one, restarts hopkins under one, kills the second computer under two and brings it back. About five minutes.
+- `two-chats.mjs`: the chats there use this hopkins, and theirs is a helper. A chat there sets, lists and runs things through its own tools; each computer is killed in turn; the settings are changed while everything runs, as the app does it. About a minute and a half.
 
 ```sh
-HOPKINS_PASEO_BIN=/path/to/paseo/node_modules/.bin/paseo node two-computers.mjs   # KEEP=1 leaves both running
+export HOPKINS_PASEO_BIN=/path/to/paseo/node_modules/.bin/paseo
+node two-runs.mjs                                                            # KEEP=1 leaves both running
+HOPKINS_TWO_DIR=~/.cache/hk-two-chats HOPKINS_TWO_PORT=7815 node two-chats.mjs   # at the same time
 ```
 
-Its folder is `~/.cache/hk-two-computers`, ports 7811 and 7812. In a container whose first process collects no dead ones, run it under `tini -s`: Paseo takes a killed daemon nobody collected for a running one, and the second computer never comes back.
+Without these two they use `~/.cache/hk-two-computers` and ports 7811 and 7812. In a container whose first process collects no dead ones, run them under `tini -s`: Paseo takes a killed daemon nobody collected for a running one, and the second computer never comes back.
 
 ## Before an upgrade: what will the first start do?
 

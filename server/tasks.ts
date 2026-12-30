@@ -98,6 +98,9 @@ export interface CreateTaskInput {
   place?: { computer: Computer; cwd: string };
 }
 
+/** Where the user hears how it went, said to the chat that set it: outcomes come to the hopkins conversation. */
+export const toldWhere = (source: Source): string => (source.via === "thread" ? "here" : "in the hopkins conversation");
+
 const OPEN: readonly TaskState[] = ["scheduled", "running", "needs-you", "missed"];
 /** The longest brief a task keeps, whole. */
 export const MAX_BRIEF = 40_000;
@@ -198,6 +201,9 @@ export function weightOf(task: Task): Weight {
   return HEAVY.test(`${task.text}\n${task.instructions.slice(0, 2_000)}`) ? "heavy" : "normal";
 }
 
+/** Only the end of a run's last words is searched for its closing block: the search takes ages on a text of openings that nothing closes. */
+const CLOSING_CHARS = 50_000;
+
 /**
  * The agent's closing block. Without one, nobody can say whether it worked, so the
  * task asks for a look instead of claiming success or failure (`unreported`: it asked nothing).
@@ -209,7 +215,7 @@ export function parseReport(text: string | null): { state: "done" | "needs-you" 
     const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(attrs);
     return m ? (m[1] ?? m[2] ?? m[3]) : undefined;
   };
-  const blocks = [...raw.matchAll(/<hopkins-report\b([^>]*)>([\s\S]*?)<\/hopkins-report>/gi)].filter((b) =>
+  const blocks = [...raw.slice(-CLOSING_CHARS).matchAll(/<hopkins-report\b([^>]*)>([\s\S]*?)<\/hopkins-report>/gi)].filter((b) =>
     ["done", "needs-you", "failed"].includes((attr(b[1] ?? "", "status") ?? "").toLowerCase()),
   );
   const last = blocks.at(-1);
@@ -224,7 +230,7 @@ export function parseReport(text: string | null): { state: "done" | "needs-you" 
 }
 
 function hasReport(text: string | null | undefined): boolean {
-  return /<hopkins-report\b[^>]*\bstatus\s*=\s*["']?(done|needs-you|failed)/i.test(text ?? "");
+  return /<hopkins-report\b[^>]*\bstatus\s*=\s*["']?(done|needs-you|failed)/i.test((text ?? "").slice(-CLOSING_CHARS));
 }
 
 /** A time as people say it: "12:40am" today, else with its day ("tomorrow 9am", "Mon 30 Nov, 1:30am"). */
@@ -386,7 +392,7 @@ export class Tasks {
     return {
       ok: true,
       task,
-      confirmation: `Task set for ${this.describe(task, now)}: ${text}. hopkins will start an agent${onComputer(task)} to do it then, and tell you here how it went${assumed}.`,
+      confirmation: `Task set for ${this.describe(task, now)}: ${text}. hopkins will start an agent${onComputer(task)} to do it then, and tell you ${toldWhere(source)} how it went${assumed}.`,
     };
   }
 

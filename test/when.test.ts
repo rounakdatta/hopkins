@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseDuration, parseWhen, suggestTimes, type WhenContext } from "../shared/when";
 import { formatLocalIso } from "../shared/time";
+import { soon } from "./helpers";
 
 // Tue 17 Nov 2026, 15:42 in Kolkata.
 const ctx: WhenContext = {
@@ -109,6 +110,12 @@ describe("parseWhen: refusals", () => {
     const r = parseWhen("when the moon is blue", ctx);
     expect(r.ok).toBe(false);
     expect(!r.ok && r.reason).toMatch(/could not read/);
+  });
+  it("does not look for a time in pages of text", () => {
+    for (const text of ["1".repeat(50_000), `${"!".repeat(50_000)}a`]) {
+      const r = soon(() => parseWhen(text, ctx));
+      expect(!r.ok && r.reason).toMatch(/^that is too long for a time \(50,00\d characters\)$/);
+    }
   });
   it("offers defaults when nothing is given", () => {
     expect(suggestTimes(undefined, ctx).map((s) => s.label)).toEqual(["today 4:45pm", "today 7pm", "tomorrow 9am"]);

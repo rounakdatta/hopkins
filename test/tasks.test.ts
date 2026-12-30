@@ -10,7 +10,7 @@ import { silentLogger } from "../server/log";
 import { taskCueText } from "../server/prompts";
 import { parseReport, TaskRunner, Tasks, type TaskPort } from "../server/tasks";
 import { buildToday } from "../server/today";
-import { FakeThread, setup, tmpDir } from "./helpers";
+import { FakeThread, setup, soon, tmpDir } from "./helpers";
 
 const report = (status: string, text: string) => `Checked the ticket.\n<hopkins-report status="${status}">\n${text}\n</hopkins-report>`;
 
@@ -110,6 +110,11 @@ describe("running a task", () => {
     expect(parseReport(report("failed", "The airline site was down."))).toEqual({ state: "failed", report: "The airline site was down." });
     // The last block wins, so a quoted example earlier in the message does not count.
     expect(parseReport(`${report("done", "example")}\nThen it broke.\n${report("failed", "real")}`)).toEqual({ state: "failed", report: "real" });
+  });
+
+  it("finds the report at the end of whatever a run wrote, and gives up soon when there is none", () => {
+    expect(soon(() => parseReport(`${"words ".repeat(200_000)}\n${report("done", "Sent.")}`))).toEqual({ state: "done", report: "Sent." });
+    expect(soon(() => parseReport('<hopkins-report status="done">'.repeat(20_000)))).toMatchObject({ state: "needs-you", unreported: true });
   });
 
   it("asks the user when it must, and picks up again once they answer in the run", async () => {

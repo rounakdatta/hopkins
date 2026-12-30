@@ -333,6 +333,11 @@ describe("a folder on another computer", () => {
     expect(await folderOn(there(), "~/work", "heron")).toBe("/home/ann/work");
     expect(await folderOn(there(), "~", "heron")).toBe("/home/ann");
     expect(await folderOn(there(), "/home/ann/work/", "heron")).toBe("/home/ann/work");
+    expect(await folderOn(there(), `/home/ann/work${"/".repeat(100)}`, "heron")).toBe("/home/ann/work");
+    // Slashes that end in something else take no longer than any other path.
+    const began = performance.now();
+    await expect(folderOn(there(), `/home/ann${"/".repeat(100_000)}garden`, "heron")).rejects.toThrow("does not exist on heron");
+    expect(performance.now() - began).toBeLessThan(1_000);
   });
 
   it("that is not there, or not a whole path, is refused in words", async () => {
@@ -487,7 +492,7 @@ describe("asking for something on another computer", () => {
     const { computers } = await online();
     const t = tools({ computers });
     const r = await t.call({ ...ask, computer: "Heron", cwd: "~/work" });
-    expect(r.text).toMatch(/^Task set for tomorrow 9am: back up\. hopkins will start an agent on heron to do it then, and tell you here how it went\.\n\(id /);
+    expect(r.text).toMatch(/^Task set for tomorrow 9am: back up\. hopkins will start an agent on heron to do it then, and tell you in the hopkins conversation how it went\.\n\(id /);
     expect(t.tasks.list()[0]).toMatchObject({ computer: { id: "srv_p", name: "heron" }, cwd: "/home/ann/work" });
     const again = await t.call({ ...ask, text: "sign-ins", computer: "heron", cwd: "~/work", repeat: "daily" });
     expect(again.text).toContain("hopkins starts an agent on heron each time");

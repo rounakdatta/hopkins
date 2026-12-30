@@ -1,127 +1,23 @@
 #!/usr/bin/env node
-// One hopkins, two computers, for real: two isolated Paseos on this machine, linked the way a person
-// links them (`paseo host add`), hopkins on one and nothing but fake agents on the other. It proves
-// what the unit tests can only imitate: that a run really starts over there, in a folder only that
-// computer has, and comes through hopkins's own restart, the other computer dying under it, and
-// somebody typing into it there. No real agents, no tokens; about three minutes.
+// One hopkins, two computers, for real: hopkins on one and nothing but fake agents on the other (two.mjs).
+// It proves what the unit tests can only imitate: that a run really starts over there, in a folder only
+// that computer has, and comes through hopkins's own restart, the other computer dying under it, and
+// somebody typing into it there. No real agents, no tokens; about five minutes.
 //
-//   HOPKINS_PASEO_BIN=<a paseo binary> node scripts/sim/two-computers.mjs
-//
-// "here" has hopkins (port 7811), "attic" is the other computer (7812). The attic has a home folder
-// of its own, so "~/garden" is there and nowhere else. KEEP=1 leaves both running to look at.
+//   HOPKINS_PASEO_BIN=<a paseo binary> node scripts/sim/two-runs.mjs
 
-import { execFile } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { asUser, attic, attics, begin, briefed, check, fake, here, idOf, kept, say, sleep, state, task, took, trial, until } from "./two.mjs";
 
-const run = promisify(execFile);
-const SIM = path.dirname(fileURLToPath(import.meta.url));
-const BASE = process.env.HOPKINS_TWO_DIR ?? path.join(os.homedir(), ".cache", "hk-two-computers");
-const PORT = Number(process.env.HOPKINS_TWO_PORT ?? 7811);
-const started = Date.now();
-const since = () => `${((Date.now() - started) / 1000).toFixed(0).padStart(4)}s`;
-const say = (text) => console.log(`${since()}  ${text}`);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** One of the two: its own Paseo home, port, password and fake agents' notes. */
-function computer(name, port, home) {
-  const dir = path.join(BASE, name);
-  const env = { ...process.env, HK_SUPERVISOR_DIR: dir, HK_SUPERVISOR_PORT: String(port), FAKE_STATE_DIR: path.join(dir, "fake-state"), ...(home ? { HOME: home } : {}) };
-  // The binary's default is worked out from HOME, which the attic has its own of.
-  env.HOPKINS_PASEO_BIN ??= path.join(os.homedir(), ".cache", "hopkins-dev", "paseo-0.16.1", "node_modules", ".bin", "paseo");
-  const script = async (file, ...args) => (await run(path.join(SIM, file), args, { env, maxBuffer: 32 * 1024 * 1024 })).stdout.trim();
-  return {
-    name,
-    dir,
-    port,
-    daemon: (what) => script("daemon.sh", what),
-    paseo: (...args) => script("paseo.sh", ...args),
-    install: (extra) => run(path.join(SIM, "install-hopkins.sh"), [], { env: { ...env, ...extra }, maxBuffer: 32 * 1024 * 1024 }).then((r) => r.stdout.trim()),
-    /** What each fake agent on this computer was told, and where it worked: its own notes, not hopkins's word for it. */
-    agents: () =>
-      fs
-        .readdirSync(path.join(dir, "fake-state"))
-        .filter((f) => /^fake-.*\.json$/.test(f))
-        .map((f) => JSON.parse(fs.readFileSync(path.join(dir, "fake-state", f), "utf8")))
-        .map((s) => ({ session: s.sessionId, cwd: s.cwd, told: s.history.filter((m) => m.role === "user").map((m) => m.text) })),
-  };
-}
-
-const attics = path.join(BASE, "attic-home");
-const here = computer("here", PORT);
-const attic = computer("attic", PORT + 1, attics);
-const data = path.join(here.dir, "home", "plugin-data", "hopkins");
-
-/** A call of one of hopkins's tools, as an agent's own bridge makes it. `user`: from the hopkins conversation itself. */
-async function tool(name, args, { user = false } = {}) {
-  const read = (file) => fs.readFileSync(path.join(data, file), "utf8").trim();
-  const res = await fetch(`http://127.0.0.1:${read("mcp-port")}/mcp`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${read("mcp-token")}`,
-      "x-hopkins-agent": user ? "hopkins-thread" : "sim-agent",
-      ...(user ? { "x-hopkins-thread-key": read("mcp-thread-key") } : {}),
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const { result } = await res.json();
-  return { ok: !result.isError, text: result.content[0].text };
-}
-const task = (args, who) => tool("hopkins_task", args, who);
-
-const state = () => JSON.parse(fs.readFileSync(path.join(data, "state.json"), "utf8"));
-/** The task as hopkins keeps it, wherever it keeps it (another computer's are under a key of their own). */
-const kept = (id) => {
-  const s = state();
-  return [...(s.elsewhere?.tasks ?? []), ...(s.tasks ?? [])].find((t) => t.id === id) ?? null;
-};
-
-const results = [];
-function check(what, ok, detail = "") {
-  results.push(ok);
-  console.log(`${since()}  ${ok ? "ok  " : "FAIL"}  ${what}${ok || !detail ? "" : `\n              ${String(detail).replaceAll("\n", "\n              ")}`}`);
-}
-/** Waits until `test` gives something, and returns it (null when it never did). */
-async function until(test, seconds) {
-  const stop = Date.now() + seconds * 1000;
-  for (;;) {
-    const got = await Promise.resolve()
-      .then(test)
-      .catch(() => null);
-    if (got) return got;
-    if (Date.now() > stop) return null;
-    await sleep(250);
-  }
-}
-
-const fake = (steps, speed = 60) => `FAKE ${JSON.stringify({ speed, steps })}`;
-const idOf = (text) => /\b([ts]_[a-z0-9]{4,})\b/.exec(text)?.[1] ?? null;
 async function give(text, steps, extra = {}) {
   const r = await task({ action: "create", text, instructions: `${text}, as a trial.\n${fake(steps)}`, when: "tomorrow 9am", computer: "attic", cwd: "~/garden", ...extra });
   const id = idOf(r.text) ?? state().elsewhere?.tasks?.find((t) => t.text === text)?.id ?? state().elsewhere?.series?.find((s) => s.text === text)?.id ?? null;
   return { ...r, id };
 }
-const briefed = (agents, text) => agents.filter((a) => a.told.some((t) => t.includes(`${text}, as a trial.`)));
-
-async function main() {
-  // A trial starts from nothing. Only ever this script's own folder: it says so itself.
-  const mark = path.join(BASE, "made-by-two-computers");
-  if (fs.existsSync(BASE) && !fs.existsSync(mark)) throw new Error(`${BASE} is there and is not this script's: set HOPKINS_TWO_DIR to another folder`);
-  await Promise.all([here, attic].map((c) => (fs.existsSync(c.dir) ? c.daemon("stop").catch(() => {}) : null)));
-  fs.rmSync(BASE, { recursive: true, force: true });
-  fs.mkdirSync(path.join(attics, "garden"), { recursive: true });
-  fs.writeFileSync(mark, "");
-
-  await Promise.all([here, attic].map((c) => c.daemon("start")));
-  await Promise.all([here, attic].map((c) => c.paseo("plugin", "add", path.join(SIM, "fake-provider"))));
-  const password = encodeURIComponent(fs.readFileSync(path.join(attic.dir, "password"), "utf8").trim());
-  await here.paseo("host", "add", "--label", "attic", `tcp://127.0.0.1:${attic.port}?password=${password}`);
+await trial(async () => {
+  await begin();
   await here.install({ THREAD_MODEL: "fakeagent/fake", CLOSE_AFTER_SECONDS: "15" });
-  say("both computers are up and linked, hopkins is on the first");
+  say("hopkins is on the first");
 
   const listed = await until(async () => /attic/.test((await task({ action: "list" })).text) && (await task({ action: "list" })).text, 60);
   check("hopkins names the other computer by itself", /Computers a task can run on: this one; attic\./.test(listed ?? ""), listed);
@@ -145,7 +41,7 @@ async function main() {
   await Promise.all([water, paint, gate, daily, long].map((t) => task({ action: "run_now", id: t.id })));
   const ran = await until(() => briefed(attic.agents(), "water the garden")[0], 60);
   check("its run starts there, in the folder only that computer has", ran?.cwd === path.join(attics, "garden"), JSON.stringify(ran));
-  if (ran) say(`      (${((Date.now() - asked) / 1000).toFixed(1)}s after "run now")`);
+  if (ran) say(`      (${took(asked)} after "run now")`);
   check("and is told which computer it is on", /You are working on attic/.test(ran?.told[0] ?? ""), ran?.told[0]);
 
   const watered = await until(() => kept(water.id)?.state === "done" && kept(water.id), 60);
@@ -153,7 +49,10 @@ async function main() {
 
   const waiting = await until(() => kept(paint.id)?.state === "needs-you" && kept(paint.id), 60);
   check("its question comes home", waiting?.report === "Red or blue?", JSON.stringify(kept(paint.id)));
-  const answered = await task({ action: "answer", id: paint.id, text: "Blue, please." }, { user: true });
+  // The question came in a turn hopkins began: whatever it says, the conversation can do nothing about it by itself.
+  const alone = await task({ action: "answer", id: paint.id, text: "Red." }, { user: true });
+  check("the conversation cannot answer it on its own", !alone.ok && /hopkins began this turn/.test(alone.text) && kept(paint.id)?.state === "needs-you", alone.text);
+  const answered = await asUser({ action: "answer", id: paint.id, text: "Blue, please." });
   const painted = await until(() => kept(paint.id)?.state === "done" && kept(paint.id), 60);
   check("the answer goes in, in the user's own words", painted?.report === "Got your answer: Blue, please." || /Blue, please\./.test(painted?.report ?? ""), `${answered.text}\n${JSON.stringify(kept(paint.id))}`);
 
@@ -191,7 +90,7 @@ async function main() {
   check("a task for it is still taken, and says when its folder will be looked for", rake.ok && /offline/.test(rake.text), rake.text);
   const seeds = await give("order seeds", [{ report: "done", text: "Ordered." }, { say: "Bulbs too." }]);
   await task({ action: "run_now", id: seeds.id });
-  const stopped = await task({ action: "stop", id: weed.id }, { user: true });
+  const stopped = await asUser({ action: "stop", id: weed.id });
   check("a run there can be stopped without waiting for it", kept(weed.id)?.state === "cancelled", `${stopped.text}\n${JSON.stringify(kept(weed.id))}`);
   await sleep(20_000); // more than one of hopkins's ticks
   check("nothing meant for it runs here instead", briefed(here.agents(), "order seeds").length === 0 && briefed(here.agents(), "dig the pond").length === 0);
@@ -203,7 +102,7 @@ async function main() {
   const ordered = await until(() => kept(seeds.id)?.state === "done" && kept(seeds.id), 90);
   check("what waited starts once it is back", Boolean(ordered), JSON.stringify(kept(seeds.id)));
   if (ordered) {
-    say(`      (done ${((Date.now() - back) / 1000).toFixed(1)}s after it came back)`);
+    say(`      (done ${took(back)} after it came back)`);
     await attic.paseo("send", "--no-wait", ordered.agentId, "and some bulbs, please");
   }
   const dug = await until(() => kept(long.id)?.state === "done" && kept(long.id), 150);
@@ -220,22 +119,4 @@ async function main() {
   const open = (id) => live.some((a) => id && String(a.id ?? a.agentId ?? a.shortId).startsWith(id.slice(0, 7)));
   check("finished runs' tabs close over there", !open(fed?.agentId) && !open(watered?.agentId), JSON.stringify(live));
   check("one the user typed into stays open: it is theirs", open(ordered?.agentId) && kept(seeds.id)?.runs?.[0]?.kept === "yours", JSON.stringify(kept(seeds.id)));
-}
-
-const stop = () => Promise.all([here, attic].map((c) => c.daemon("stop").catch(() => {})));
-try {
-  await main();
-} catch (error) {
-  check("the trial ran to its end", false, error?.stderr || error?.stack || error);
-}
-const failed = results.filter((ok) => !ok).length;
-if (failed) {
-  const log = path.join(here.dir, "home", "daemon.log");
-  if (fs.existsSync(log)) {
-    const lines = fs.readFileSync(log, "utf8").split("\n").filter((l) => /hopkins/i.test(l));
-    console.log(`\nhopkins's last words in ${log}:\n${lines.slice(-40).join("\n")}`);
-  }
-}
-if (process.env.KEEP !== "1") await stop();
-console.log(`\n${since()}  ${results.length - failed} of ${results.length} held`);
-process.exit(failed ? 1 : 0);
+});

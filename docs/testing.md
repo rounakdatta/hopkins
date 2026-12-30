@@ -31,6 +31,10 @@ npm run check   # tsc + vitest
 
 | `computers`, `elsewhere` | Tasks on other computers, on a simulated Paseo with several: finding one by name, the way there opened only while there is work, folders looked up over there; a run there from start to report, questions and answers, retries, limits and sign-ins; the computer going away before, during and after a run (it waits, is told once, never counted as stalled or failed, never run here instead) and back again; stopping a run while it is away; a series that skips what it was offline for; renames; a downgrade that neither runs nor loses them; a Paseo that has no other computers |
 
+| `helper` | Chats on one computer using the hopkins on another, with everything real but Paseo: a helper with its local tools server, the line between the two, the other one's tools and store. What a chat there may see, change and have done (nothing of another computer's, however it asks); a line that drops, comes back or was never there, and what the chat is told each time; a call told twice done once; a second listener refused; the role known at a restart and changed while running, with what was kept still there |
+
+| `sidebar`, `thread-key` | The hopkins row and Today on a main hopkins and none on a helper, a hopkins that does not answer asked again ever later, the run in view told to it; that the conversation's tools refuse in a turn hopkins began |
+
 The delivery tests exercise `DeliveryQueue` through a `ThreadPort` interface. That port is the only part that touches Paseo, so it is what the end-to-end checks cover.
 
 ## End-to-end, on an isolated daemon

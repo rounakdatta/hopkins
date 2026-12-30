@@ -51,9 +51,10 @@ export function quote(text: string): string {
 
 function sourceLine(r: Reminder, now: number, cfg: Config): string {
   const where = r.source.agentTitle ? `in ${quote(r.source.agentTitle.slice(0, 60))}` : r.source.via === "today" ? "from Today" : r.source.via === "thread" ? "here" : "";
+  const on = onComputer(r.source).trim();
   const when = formatDay(localDateOf(r.createdAt, cfg.tz));
   const sameDay = formatDay(localDateOf(now, cfg.tz)) === when;
-  return [`set ${where}`.trim(), sameDay ? "today" : `on ${when}`].filter((s) => s !== "set").join(" ");
+  return [["set", where, on].filter(Boolean).join(" "), sameDay ? "today" : `on ${when}`].filter((s) => s !== "set").join(" ");
 }
 
 /** For a reminder about a bill: whether it is paid, and what there is to pay by when (see bill-view.ts). */

@@ -2,6 +2,7 @@
 
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { CallEventSchema, PlaceViewSchema } from "./calls";
 import { CheckinCardSchema } from "./checkin";
 import { AnswerActionSchema, DayPileSchema, DaysViewSchema, NoticedItemSchema, ReminderActionSchema, SuggestionActionSchema, TaskActionSchema, TaskAnswerSchema, TodayViewSchema } from "./model";
 import { RunsViewSchema } from "./runs";
@@ -107,4 +108,31 @@ export const runFocusRpc = defineRpc({
   name: "hopkins.runs.focus",
   input: z.object({ task: z.string().max(64).nullable() }),
   output: z.object({ ok: z.boolean() }),
+});
+
+// --- more than one computer (docs/design/computers.md) ------------------------------------------
+
+/**
+ * What the chats on this computer ask of the hopkins on another one. That one keeps this open, so that
+ * nothing has to reach out from here: it needs no way in to the computer it is on. `by` is its Paseo's id,
+ * and `memory` names what it remembers of the calls it was told: another name, and it has forgotten them.
+ */
+export const callsWatch = defineSubscription({
+  name: "hopkins.calls.watch",
+  input: z.object({ by: z.string().min(1).max(200), memory: z.string().min(1).max(64) }),
+  event: CallEventSchema,
+});
+
+/** The answer to one of those calls. Not ok: nobody waits for it any more. */
+export const callAnswerRpc = defineRpc({
+  name: "hopkins.calls.answer",
+  input: z.object({ id: z.string().min(1).max(64), text: z.string(), isError: z.boolean().optional() }),
+  output: z.object({ ok: z.boolean() }),
+});
+
+/** Where this hopkins stands among the user's computers, live. It ends when that changes from one role to the other: the app asks again. */
+export const placeWatch = defineSubscription({
+  name: "hopkins.place.watch",
+  input: z.object({}),
+  event: PlaceViewSchema,
 });

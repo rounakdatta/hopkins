@@ -67,8 +67,28 @@ export function typedAt(task: Task, run: RunRecord, view: Pick<RunView, "lastUse
   return last > ownSentAt(task, run) + TYPED_SLACK_MS ? last : null;
 }
 
-/** What Claude Code injects into a run itself (a background job's notice, a reminder) and a stop's marker: nobody typed these. */
-const INJECTED = /<(system-reminder|task-notification)>[\s\S]*?<\/\1>|\[Request interrupted[^\]]*\]/g;
+/** What Claude Code injects into a run itself (a reminder, a background job's notice), as blocks between these tags. */
+const INJECTED = ["system-reminder", "task-notification"];
+
+/**
+ * What is left of a message without what Claude Code injected and without a stop's marker: nobody typed these.
+ * The blocks are cut out by hand: a pattern takes minutes on a text of openings that nothing closes.
+ */
+function typedPart(text: string): string {
+  for (const tag of INJECTED) {
+    let out = "";
+    let at = 0;
+    for (;;) {
+      const open = text.indexOf(`<${tag}>`, at);
+      const close = open === -1 ? -1 : text.indexOf(`</${tag}>`, open);
+      if (close === -1) break;
+      out += text.slice(at, open);
+      at = close + tag.length + 3;
+    }
+    text = out + text.slice(at);
+  }
+  return text.replace(/\[Request interrupted[^\]]{0,200}\]/g, "").trim();
+}
 
 /**
  * Whether hopkins wrote this message into the run, or nobody did. hopkins's own messages carry a
@@ -79,7 +99,7 @@ const INJECTED = /<(system-reminder|task-notification)>[\s\S]*?<\/\1>|\[Request 
  */
 export function hopkinsWrote(message: { id: string | null; text: string }): boolean {
   if (message.id?.startsWith("hopkins-")) return true;
-  const words = message.text.replace(INJECTED, "").trim();
+  const words = typedPart(message.text);
   if (!words) return true;
   if (/^(hopkins started this conversation |hopkins asked for this check\. )/.test(words)) return true;
   return !message.id && /^hopkins: /.test(words);

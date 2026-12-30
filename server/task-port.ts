@@ -243,12 +243,19 @@ type Folders = Pick<RemoteDaemon, "listDirectory" | "getDirectorySuggestions">;
 
 const fromHome = (folder: string) => folder === "~" || folder.startsWith("~/");
 
+/** A path without the slashes at its end; the first character always stays. By hand: a pattern for it takes minutes on a path of slashes. */
+function withoutEndSlashes(path: string): string {
+  let end = path.length;
+  while (end > 1 && (path[end - 1] === "/" || path[end - 1] === "\\")) end--;
+  return path.slice(0, end);
+}
+
 /**
  * A folder on another computer as a whole path: "~" is that computer's own home, which need not be
  * called what this one's is. Throws, in words for the user, when it is not there.
  */
 export async function folderOn(daemon: Folders, asked: string, computer: string): Promise<string> {
-  let folder = asked.trim().replace(/(.)[/\\]+$/, "$1");
+  let folder = withoutEndSlashes(asked.trim());
   if (!/^(~($|\/)|\/|[a-z]:[/\\])/i.test(folder)) throw new Error(`pass the folder on ${computer} as a whole path, or one that begins with ~/`);
   if (fromHome(folder)) {
     const home = await homeOn(daemon);
@@ -267,9 +274,9 @@ export async function folderOn(daemon: Folders, asked: string, computer: string)
 /** That computer's home folder: Paseo's folder search names what is in it by whole paths. */
 async function homeOn(daemon: Folders): Promise<string | null> {
   const found = await daemon.getDirectorySuggestions?.({ query: "~/", includeDirectories: true, limit: 1 });
-  const inside = found?.directories?.[0]?.replace(/[/\\]+$/, "");
-  const cut = inside ? Math.max(inside.lastIndexOf("/"), inside.lastIndexOf("\\")) : -1;
-  return cut > 0 ? inside!.slice(0, cut) : null;
+  const inside = withoutEndSlashes(found?.directories?.[0] ?? "");
+  const cut = Math.max(inside.lastIndexOf("/"), inside.lastIndexOf("\\"));
+  return cut > 0 ? inside.slice(0, cut) : null;
 }
 
 interface TimelineEntry {

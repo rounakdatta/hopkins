@@ -233,6 +233,34 @@ export class PaseoThreadPort implements ThreadPort {
     await withTimeout(this.link.daemon.clearAgentAttention(agentId), 10_000, "clearing the unread flag").catch(() => undefined);
   }
 
+  /**
+   * Why the conversation may not use its tools right now, or null when it may. A turn that hopkins began
+   * (a due reminder, a run's report) carries words written elsewhere, maybe on another computer, with
+   * nobody at the keyboard. Its instructions say to use no tools then; this holds it to that, whatever
+   * those words talk the model into. The user typing meanwhile makes it their turn.
+   */
+  async refusal(): Promise<string | null> {
+    const id = this.store.threadAgentId();
+    if (!id) return null;
+    try {
+      let entries: TimelineEntryLike[] = [];
+      // The message that began a turn is a few entries back, unless the user asked for a lot at once.
+      for (const limit of [60, 600]) {
+        const page = (await withTimeout(this.api().agents.ref(id).timeline.refetch({ direction: "tail", limit } as never) as Promise<unknown>, 10_000, "reading the conversation")) as { entries?: TimelineEntryLike[] };
+        entries = page.entries ?? [];
+        if (entries.length < limit || entries.some((e) => e.item?.type === "user_message")) break;
+      }
+      const typed = typedInTurn(entries);
+      if (typed) return null;
+      return typed === null
+        ? "Not done: hopkins could not find who began this turn. Nothing was changed; ask the user to write once more."
+        : "Not done: hopkins began this turn, not the user, so its tools are off in it. Write only the message it asks for; they work again once the user writes.";
+    } catch (err) {
+      this.log.warn("could not see who began the conversation's turn", { error: errorText(err) });
+      return "Not done: hopkins could not look at this conversation just now. Nothing was changed; try once more.";
+    }
+  }
+
   async runTurn(agentId: string, text: string, timeoutMs: number): Promise<FinishResult> {
     const result = await withTimeout(
       this.api().agents.ref(agentId).run(text, { timeoutMs, activeTurnBehavior: "steer" }),
@@ -249,6 +277,25 @@ interface TimelineEntryLike {
   item?: { type?: string; text?: string };
   timestamp?: string;
   seqEnd?: number;
+  /** The turn it belongs to; an older Paseo does not say. */
+  turnId?: string | null;
+}
+
+/**
+ * Whether the user typed in the turn at the end of these entries: any of its messages is theirs. When no
+ * message of that turn is among them (or Paseo does not say which turn is which), the latest message tells.
+ * Null when there is none at all.
+ */
+export function typedInTurn(entries: readonly TimelineEntryLike[]): boolean | null {
+  const typed = (e: TimelineEntryLike) => !SYSTEM_TEXT.test(e.item?.text ?? "");
+  const turn = entries.at(-1)?.turnId;
+  // Only the entries at the very end: an id may have been used before, by an earlier session.
+  const from = turn ? entries.findLastIndex((e) => e.turnId !== turn) + 1 : entries.length;
+  const messages = (list: readonly TimelineEntryLike[]) => list.filter((e) => e.item?.type === "user_message");
+  const own = messages(entries.slice(from));
+  if (own.length > 0) return own.some(typed);
+  const last = messages(entries).at(-1);
+  return last ? typed(last) : null;
 }
 
 /** Reads what the user typed in a conversation since the last read, for live noticing. */

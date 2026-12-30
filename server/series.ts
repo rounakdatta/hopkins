@@ -29,7 +29,7 @@ import type { Logger } from "./log";
 import { errorText } from "./log";
 import { newId, type Clock, type Reminders, type Result } from "./reminders";
 import type { Store } from "./store";
-import { isOpen, type CreateTaskInput, type Tasks } from "./tasks";
+import { isOpen, toldWhere, type CreateTaskInput, type Tasks } from "./tasks";
 import { runName } from "./series-view";
 import { quote } from "./prompts";
 
@@ -202,7 +202,7 @@ export class SeriesBook {
     }
     const anchor = parseLocalIso(anchorIso)!;
     const first = nextTaskOccurrence(anchor, repeat, Math.max(now - 1, zonedToInstant(anchor, cfg.tz) - 1), cfg.tz);
-    if (first === null) return { ok: false, error: "that repeat never comes round after the start (check until)" };
+    if (first === null) return { ok: false, error: "that repeat never comes round after the start (check until, and that there is such a day)" };
     let quiet: string | undefined;
     if (input.quiet?.trim()) {
       quiet = input.quiet.trim().slice(0, 200);
@@ -260,7 +260,7 @@ export class SeriesBook {
       ok: true,
       series,
       next,
-      confirmation: `Recurring task set: ${series.text}, ${words.full}. First run ${this.when(first, now)}; hopkins starts an agent${onComputer(series)} each time and tells you here how it went${quiet ? ", except a healthy report it only keeps on its row" : ""}.`,
+      confirmation: `Recurring task set: ${series.text}, ${words.full}. First run ${this.when(first, now)}; hopkins starts an agent${onComputer(series)} each time and tells you ${toldWhere(source)} how it went${quiet ? ", except a healthy report it only keeps on its row" : ""}.`,
     };
   }
 

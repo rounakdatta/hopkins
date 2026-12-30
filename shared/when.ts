@@ -7,6 +7,7 @@ import {
   formatClock,
   formatLocalIso,
   localDateOf,
+  MAX_PHRASE,
   parseLocalIso,
   weekdayOf,
   zonedParts,
@@ -217,6 +218,7 @@ function vagueOptions(s: string, ctx: WhenContext): WhenResult | null {
 export function parseWhen(input: string, ctx: WhenContext): WhenResult {
   const raw = input.trim();
   if (!raw) return { ok: false, reason: "no time given", suggestions: defaultSuggestions(ctx) };
+  if (raw.length > MAX_PHRASE) return { ok: false, reason: `that is too long for a time (${raw.length.toLocaleString("en")} characters)` };
 
   // Absolute ISO with an offset or Z.
   if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {

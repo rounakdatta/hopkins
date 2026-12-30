@@ -1,6 +1,7 @@
 // What the Today screen says, kept apart from how it looks so it can be tested: the
 // headline, the badge count and the timeline all come from here, so they always agree.
 
+import type { PlaceView } from "../shared/calls";
 import type { SeriesItem, TodayItem, TodayView } from "../shared/model";
 import { joinList } from "../shared/series";
 
@@ -212,4 +213,22 @@ export function seriesLast(s: Pick<SeriesItem, "last" | "running"> & Partial<Pic
     default:
       return { text: `last run ${last.when}: ${last.outcome}`, tone: "muted", icon: "Check" };
   }
+}
+
+// --- more than one computer (settings) -----------------------------------------------------------
+
+/** Under "Chats on heron": what turning it on does, or how it stands and what is still missing. */
+export function chatsOnHint(c: PlaceView["computers"][number]): string {
+  if (!c.served) return "They can set reminders and tasks with this hopkins. They see only their own, and their tasks run there.";
+  if (!c.online) return `${c.name} is offline. It connects by itself when it is back.`;
+  return c.listening ? "Connected." : `Not connected yet: in hopkins's settings on ${c.name}, turn on “Use the hopkins on another computer”.`;
+}
+
+/** Under "Use the hopkins on another computer", off or on. */
+export function useAnotherHint(on: boolean, view: Pick<PlaceView, "helper" | "heard" | "open"> | null): string {
+  const n = view?.open ?? 0;
+  const things = n === 1 ? "1 thing" : `${n} things`;
+  if (!on) return `For a second computer: its chats use your main hopkins, and this one keeps nothing.${n > 0 ? ` ${things} still open here would wait until you turn it off again.` : ""}`;
+  const stands = !view?.helper ? "" : view.heard ? "Connected. Reminders and tasks from the chats here are kept there." : "Not connected yet: in hopkins's settings on the other computer, turn on the chats on this one.";
+  return `${stands}${n > 0 ? ` ${things} set here before ${n === 1 ? "waits" : "wait"} until you turn this off.` : ""}`.trim();
 }

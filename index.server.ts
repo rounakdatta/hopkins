@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { startHopkins } from "./server/app";
+import { startRoles } from "./server/roles";
 
 export default function hopkins(server: PluginServerContext) {
-  return startHopkins(server);
+  return startRoles(server);
 }

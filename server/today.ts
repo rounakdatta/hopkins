@@ -1,6 +1,6 @@
 // Builds the Today view the app renders.
 
-import { isAway, whoWasOffline } from "../shared/computers";
+import { isAway, onComputer, whoWasOffline } from "../shared/computers";
 import type { BackfillState, NoticedItem, Reminder, TodayItem, TodayView } from "../shared/model";
 import type { Suggestions } from "./noticing";
 import { addDays, dayLabel, formatClock, formatLocalDate, localDateOf, longDate, timeLabel, weekdayOf, zonedToInstant, formatWhen } from "../shared/time";
@@ -24,7 +24,8 @@ export interface Health {
 }
 
 function sourceLabel(r: Reminder): string | null {
-  if (r.source.agentTitle) return r.source.agentTitle;
+  if (r.source.agentTitle) return `${r.source.agentTitle}${onComputer(r.source)}`;
+  if (r.source.computer) return r.source.computer.name;
   if (r.source.via === "thread") return "hopkins";
   if (r.source.via === "today") return "Today";
   if (r.source.via === "import") return "history";
