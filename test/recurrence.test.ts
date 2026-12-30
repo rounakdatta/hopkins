@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { describeRepeat, firstOccurrence, nextOccurrence, parseRepeat, validateRepeat, type Repeat } from "../shared/recurrence";
+import { parseTaskRepeat } from "../shared/series";
 import { formatLocalIso, zonedToInstant, type LocalDateTime } from "../shared/time";
+import { soon } from "./helpers";
 
 const KOL = "Asia/Kolkata";
 const NY = "America/New_York";
@@ -98,6 +100,13 @@ describe("monthly", () => {
       "2026-11-30T10:00", "2027-03-29T10:00",
     ]);
   });
+  it("a day that never comes round is none, and is not looked for for ever", () => {
+    // Every 24 months from February 2027 is always a February of 28 days: no fifth Monday, ever.
+    const rule: Repeat = { every: "month", interval: 24, nth: { n: 5, weekday: "mon" } };
+    expect(soon(() => firstOccurrence(anchor("2027-02-01T09:00"), rule, KOL))).toBeNull();
+    // A rare one is found: every February, that is the leap year that begins its February on a Monday.
+    expect(series(anchor("2027-02-01T09:00"), { ...rule, interval: 12 }, KOL, 1)).toEqual(["2044-02-29T09:00"]);
+  });
   it("supports every N months", () => {
     expect(series(anchor("2026-11-15T09:00"), { every: "month", interval: 3 }, KOL, 3)).toEqual([
       "2026-11-15T09:00", "2027-02-15T09:00", "2027-05-15T09:00",
@@ -164,6 +173,15 @@ describe("parseRepeat", () => {
     expect(parseRepeat(phrase)).toEqual(expected);
   });
 
+  it("does not read pages of text", () => {
+    for (const text of [`every ${" at ".repeat(20_000)}`, `every ${"mon ".repeat(20_000)}`, `${"mon and ".repeat(20_000)}at 9am`, `daily at ${"9am and ".repeat(20_000)}x`]) {
+      expect(soon(() => parseRepeat(text))).toBeNull();
+      expect(soon(() => parseTaskRepeat(text))).toBeNull();
+    }
+    // Every hour of a day written out is long, and no page.
+    const hours = Array.from({ length: 24 }, (_, h) => `${h % 12 || 12}:00 ${h < 12 ? "am" : "pm"}`);
+    expect(parseTaskRepeat(`24 times a day at ${hours.join(", ")}`)?.at).toHaveLength(24);
+  });
   it("returns null for things it cannot read", () => {
     expect(parseRepeat("whenever I feel like it")).toBeNull();
     expect(parseRepeat("every blue moon")).toBeNull();

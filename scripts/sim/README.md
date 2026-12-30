@@ -100,6 +100,21 @@ Other things that are true here and may surprise: an unloaded agent's `logs` sho
 grep -o 'fake-[0-9a-f]\{12\}' ~/.cache/hk-supervisor/home/agents/*/<agentId>.json | head -1
 ```
 
+## Two computers
+
+Two trials, each with two isolated Paseos on this machine, linked with `paseo host add`: hopkins keeps things on the first ("here"), and the second ("the attic") has a home folder of its own. Every step is checked against what the fake agents themselves wrote down. `two.mjs` is what they share.
+
+- `two-runs.mjs`: tasks on the other computer, which has no hopkins. It starts runs over there, answers one, types into one, restarts hopkins under one, kills the second computer under two and brings it back. About five minutes.
+- `two-chats.mjs`: the chats there use this hopkins, and theirs is a helper. A chat there sets, lists and runs things through its own tools; each computer is killed in turn; the settings are changed while everything runs, as the app does it. About a minute and a half.
+
+```sh
+export HOPKINS_PASEO_BIN=/path/to/paseo/node_modules/.bin/paseo
+node two-runs.mjs                                                            # KEEP=1 leaves both running
+HOPKINS_TWO_DIR=~/.cache/hk-two-chats HOPKINS_TWO_PORT=7815 node two-chats.mjs   # at the same time
+```
+
+Without these two they use `~/.cache/hk-two-computers` and ports 7811 and 7812. In a container whose first process collects no dead ones, run them under `tini -s`: Paseo takes a killed daemon nobody collected for a running one, and the second computer never comes back.
+
 ## Before an upgrade: what will the first start do?
 
 `npx tsx scripts/sim/first-start.mts` runs this checkout's task supervisor once against a **copy** of the real store (`$PASEO_HOME`, default `~/.paseo`), as after a pod restart: every agent unloaded and read from its stored record and transcript, 90 simulated minutes. It prints every message it would send into a run, every agent it would start, everything it would tell, and every task whose state or label changes. Nothing reaches Paseo or the user, and the copy is deleted afterwards. On 27 Nov 2026, against 105 live tasks, 0.5.0 would send one resume note into each run a restart cuts off, and relabel the old "still going after 90 minutes" failures with the truth, and nothing else.

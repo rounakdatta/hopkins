@@ -591,6 +591,9 @@ describe("review fixes", () => {
       for (const t of w.runs(r.series.id)) if (t.state === "scheduled") w.settle(t, { state: "done", report: "done", finishedAt: w.env.clock.now() });
     };
     done();
+    // It is the last run, and none of the three: "last run 10:30am: done · 0 runs" read like a mistake.
+    const line = seriesLine(w.env.store, w.book.get(r.series.id)!, w.env.config(), w.env.clock.now(), quote);
+    expect(line).toMatch(/ · last run [^·]+: done \("done"\)$/);
     for (let i = 0; i < 6; i++) {
       w.pass(2 * 60_000);
       done();

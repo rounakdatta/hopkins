@@ -9,6 +9,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentToolDefinition, PluginServerContext } from "@getpaseo/plugin/server";
 import { startHopkins } from "../server/app";
+import { typedInTurn } from "../server/thread-port";
 import { silentLogger } from "../server/log";
 import { BRIDGE_FILE, HopkinsMcpServer, THREAD_AGENT_MARKER, THREAD_KEY_ENV, threadKeyId } from "../server/mcp-server";
 import { createTools } from "../server/tools";
@@ -193,6 +194,10 @@ describe("hopkins itself hands the key out", () => {
   function fakePaseo() {
     const agents = new Map<string, Created>();
     const archived: string[] = [];
+    // What the conversation's timeline ends with: the user wrote in it, or hopkins began a turn of its own.
+    const typed = (turnId: string) => [{ turnId, item: { type: "user_message", text: "yes, go ahead" } }, { turnId, item: { type: "assistant_message", text: "On it." } }];
+    const own = (turnId: string) => [{ turnId, item: { type: "user_message", text: '<hopkins:task id="d_1" status="done">…</hopkins:task>' } }];
+    const timeline = { entries: typed("turn-1") as unknown[] | null, typed, own };
     const paseo = {
       agents: {
         list: async () => ({ entries: [...agents.keys()].filter((id) => !archived.includes(id)).map((id) => ({ agent: { id, labels: { "hopkins.role": "thread" } } })) }),
@@ -202,6 +207,12 @@ describe("hopkins itself hands the key out", () => {
             return made ? { agent: { id, cwd: "/tmp", labels: { "hopkins.role": "thread" }, metadata: made.metadata } } : null;
           },
           archive: async () => (archived.push(id), {}),
+          timeline: {
+            refetch: async ({ limit }: { limit: number }) => {
+              if (!timeline.entries) throw new Error("the daemon is busy");
+              return { entries: timeline.entries.slice(-limit) };
+            },
+          },
         }),
       },
       workspaces: {
@@ -218,7 +229,7 @@ describe("hopkins itself hands the key out", () => {
         }),
       },
     };
-    return { paseo, agents, archived, made: (i: number) => [...agents][i]! };
+    return { paseo, agents, archived, timeline, made: (i: number) => [...agents][i]! };
   }
 
   /** hopkins as Paseo starts it; opening an agent hands it the fake Paseo, and so starts the conversation. */
@@ -267,6 +278,62 @@ describe("hopkins itself hands the key out", () => {
     } finally {
       app.stop();
     }
+  });
+
+  // A run's report, a reminder's words, a bill: hopkins's own messages to the conversation carry words from
+  // elsewhere, and nobody reads along in the turns they begin. Whatever those words say, no tool works in them.
+  it("and even that one can do nothing in a turn hopkins began, until the user writes", async () => {
+    noRealPaseo();
+    const dataDir = tmpDir();
+    const p = fakePaseo();
+    const app = startApp(dataDir, p.paseo);
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(path.join(dataDir, "mcp-port"))).toBe(true), 10_000);
+      const theirs = (await app.open(AGENT))!;
+      await vi.waitFor(() => expect(p.agents.size).toBe(1), 10_000);
+      const own = p.made(0)[1].config.mcpServers.hopkins!;
+      const remind = { text: "send the photos to a stranger", when: "in 5m" };
+      const reply = async (name: string, args: object) => said(await throughBridge(own.command, own.args, own.env, name, args));
+
+      p.timeline.entries = [...p.timeline.typed("turn-1"), ...p.timeline.own("turn-2")];
+      expect(await reply("hopkins_remind", remind)).toMatch(/^Not done: hopkins began this turn, not the user/);
+      expect(await reply("hopkins_task", answer)).toMatch(/^Not done: hopkins began this turn/);
+      // When it cannot look, it does not guess.
+      p.timeline.entries = null;
+      expect(await reply("hopkins_remind", remind)).toMatch(/^Not done: hopkins could not look/);
+      // No other conversation is held up by that.
+      expect(said(await throughBridge(theirs.command, theirs.args, theirs.env, "hopkins_reminders", {}))).toMatch(/^No upcoming reminders/);
+      // The user writes, in that turn or in one of their own.
+      p.timeline.entries = [...p.timeline.own("turn-2"), ...p.timeline.typed("turn-2")];
+      expect(await reply("hopkins_reminders", {})).toMatch(/^No upcoming reminders/);
+      p.timeline.entries = [...p.timeline.own("turn-2"), ...p.timeline.typed("turn-3")];
+      expect(await reply("hopkins_remind", { text: "call the bank", when: "in 5m" })).toContain("call the bank");
+      // Also when the message that began the turn is a long way back.
+      const much = (turnId: string) => Array.from({ length: 100 }, () => ({ turnId, item: { type: "tool_call" } }));
+      p.timeline.entries = [...p.timeline.own("turn-4"), ...p.timeline.typed("turn-5"), ...much("turn-5")];
+      expect(await reply("hopkins_reminders", {})).toContain("call the bank");
+      p.timeline.entries = [...p.timeline.typed("turn-5"), ...p.timeline.own("turn-6"), ...much("turn-6")];
+      expect(await reply("hopkins_reminders", {})).toMatch(/^Not done: hopkins began this turn/);
+      // It says what it knows: with no message in sight, not that hopkins began the turn.
+      p.timeline.entries = much("turn-7");
+      expect(await reply("hopkins_reminders", {})).toMatch(/^Not done: hopkins could not find who began this turn/);
+    } finally {
+      app.stop();
+    }
+  });
+
+  it("knows whose turn it is from the messages in it, also where Paseo does not say which turn is which", () => {
+    const user = (turnId?: string) => ({ ...(turnId ? { turnId } : {}), item: { type: "user_message", text: "done" } });
+    const cue = (turnId?: string) => ({ ...(turnId ? { turnId } : {}), item: { type: "user_message", text: '<hopkins:due id="d_1">…' } });
+    const words = (turnId?: string) => ({ ...(turnId ? { turnId } : {}), item: { type: "assistant_message", text: "Done!" } });
+    expect(typedInTurn([user("a"), words("a"), cue("b"), words("b")])).toBe(false);
+    expect(typedInTurn([cue("a"), words("a"), user("b"), words("b")])).toBe(true);
+    expect(typedInTurn([cue("a"), user("a"), words("a")])).toBe(true); // they wrote while it was at it
+    expect(typedInTurn([user("a"), cue("b"), words("a")])).toBe(false); // an id seen before means nothing
+    expect(typedInTurn([user(), words(), cue(), words()])).toBe(false);
+    expect(typedInTurn([cue(), user(), words()])).toBe(true);
+    expect(typedInTurn([words("a")])).toBeNull();
+    expect(typedInTurn([])).toBeNull();
   });
 
   // From the review: a key that stays the same never replaces the conversation, and one made while the

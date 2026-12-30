@@ -1,6 +1,7 @@
 // What hopkins says to its own conversation. Server-only: never shipped to clients.
 
 import { askedIdOf } from "./asked";
+import { onComputer, whoWasOffline } from "../shared/computers";
 import type { Delivery, Reminder, Task, Until } from "../shared/model";
 import { defaultQuestion } from "../shared/checkin";
 import { runTitle } from "../shared/runs";
@@ -50,9 +51,10 @@ export function quote(text: string): string {
 
 function sourceLine(r: Reminder, now: number, cfg: Config): string {
   const where = r.source.agentTitle ? `in ${quote(r.source.agentTitle.slice(0, 60))}` : r.source.via === "today" ? "from Today" : r.source.via === "thread" ? "here" : "";
+  const on = onComputer(r.source).trim();
   const when = formatDay(localDateOf(r.createdAt, cfg.tz));
   const sameDay = formatDay(localDateOf(now, cfg.tz)) === when;
-  return [`set ${where}`.trim(), sameDay ? "today" : `on ${when}`].filter((s) => s !== "set").join(" ");
+  return [["set", where, on].filter(Boolean).join(" "), sameDay ? "today" : `on ${when}`].filter((s) => s !== "set").join(" ");
 }
 
 /** For a reminder about a bill: whether it is paid, and what there is to pay by when (see bill-view.ts). */
@@ -124,7 +126,7 @@ export function recapCueText(delivery: Delivery, data: RecapData, now: number, c
   // Tasks as the Today screen shows them, so the note and the screen never disagree about what is open.
   const why = (t: Task) =>
     t.state === "missed"
-      ? "did not start, hopkins was offline"
+      ? `did not start, ${whoWasOffline(t)} was offline`
       : t.hold?.kind === "sign-in" || t.hold?.kind === "prereq"
         ? `waits for a step only they can do: ${quote((t.hold.step ?? "").slice(0, 160))}`
         : t.hold?.kind === "permission"
@@ -133,13 +135,13 @@ export function recapCueText(delivery: Delivery, data: RecapData, now: number, c
           ? "stopped without saying how it went"
           : "asks them something (they can answer here)";
   const at = (t: Task) => ` at ${formatWhen(t.dueAt, cfg.tz, now, cfg.clock)}`;
-  if (data.tasks.needYou.length) lines.push("Tasks waiting on them:", ...data.tasks.needYou.slice(0, 5).map((t, i) => `${i + 1}. ${quote(t.text)}: ${why(t)}`));
-  if (data.tasks.running.length) lines.push(`Tasks under way: ${data.tasks.running.slice(0, 5).map((t) => quote(t.text)).join(", ")}`);
+  if (data.tasks.needYou.length) lines.push("Tasks waiting on them:", ...data.tasks.needYou.slice(0, 5).map((t, i) => `${i + 1}. ${quote(t.text)}${onComputer(t)}: ${why(t)}`));
+  if (data.tasks.running.length) lines.push(`Tasks under way: ${data.tasks.running.slice(0, 5).map((t) => `${quote(t.text)}${onComputer(t)}`).join(", ")}`);
   if (data.tasks.paused?.length) lines.push(`Paused by them (they resume it when they like): ${data.tasks.paused.slice(0, 5).map((t) => quote(t.text)).join(", ")}`);
   // A recurring task is one line with its times, never one line per run: "cloud accounts auth refresh": 4pm and 9pm.
-  const recurring = (items: NonNullable<RecapData["series"]>["today"]) => items.map((x) => `${quote(x.text)} at ${joinTimes(x.times)} (it repeats: ${x.repeat})${x.scope === "work" ? " (work)" : ""}`);
-  const todayTasks = [...data.tasks.today.slice(0, 5).map((t) => `${quote(t.text)}${at(t)}`), ...recurring(data.series?.today ?? []).slice(0, 5)];
-  const tomorrowTasks = [...data.tasks.tomorrow.slice(0, 5).map((t) => `${quote(t.text)}${at(t)}`), ...recurring(data.series?.tomorrow ?? []).slice(0, 5)];
+  const recurring = (items: NonNullable<RecapData["series"]>["today"]) => items.map((x) => `${quote(x.text)}${onComputer(x)} at ${joinTimes(x.times)} (it repeats: ${x.repeat})${x.scope === "work" ? " (work)" : ""}`);
+  const todayTasks = [...data.tasks.today.slice(0, 5).map((t) => `${quote(t.text)}${onComputer(t)}${at(t)}`), ...recurring(data.series?.today ?? []).slice(0, 5)];
+  const tomorrowTasks = [...data.tasks.tomorrow.slice(0, 5).map((t) => `${quote(t.text)}${onComputer(t)}${at(t)}`), ...recurring(data.series?.tomorrow ?? []).slice(0, 5)];
   if (todayTasks.length) lines.push("Tasks hopkins will do today:", ...todayTasks.map((line, i) => `${i + 1}. ${line}`));
   if (tomorrowTasks.length) lines.push("Tasks hopkins will do tomorrow:", ...tomorrowTasks.map((line, i) => `${i + 1}. ${line}`));
   if (lines.length === 1) lines.push("(The list is empty.)");
@@ -177,6 +179,8 @@ export function taskPrompt(task: Task, cfg: Config, now: number, seriesWords?: s
     ``,
     `How to work:`,
     `- Do the whole task yourself, with the tools you have: their files, notes and memory, Nextcloud, the browser.`,
+    // It cannot tell by itself that this is not the computer they asked on, and paths in the brief are this one's.
+    ...(task.computer ? [`- You are working on ${task.computer.name}, the computer they asked for: its folders, sign-ins and tools, and nothing on another computer unless the brief says so.`] : []),
     `- Check what they asked you to check before any step that commits them to something, and note what you checked and where.`,
     `- Stop and ask instead of guessing when a step would cost money they did not mention, needs something only they have (a one-time code, a login approval), or when details do not match. Never invent details.`,
     `- Keep their things where they already live; save anything new (a boarding pass, a receipt) next to its source.`,
@@ -247,7 +251,7 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
   const failures = task.tries?.length ?? 0;
   const retryAt = delivery.task?.retryAt;
   const nth = ["first", "second", "third", "fourth"][failures] ?? `${failures + 1}th`;
-  const lateLine = task.lateFrom ? ` It ran late: hopkins was offline at ${when}; mention that in a few words.` : "";
+  const lateLine = task.lateFrom ? ` It ran late: ${whoWasOffline(task)} was offline at ${when}; mention that in a few words.` : "";
   // Where the run is: a link in a message cannot open a conversation in Paseo (the app opens only
   // web pages and files from one), so the message names the run the way Paseo shows and finds it.
   const tabName = task.series ? `${runTitle(task.text, 60)} · ${timeLabel(task.series.at, task.tz, cfg.clock)}` : runTitle(task.text);
@@ -272,8 +276,8 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
       : `Tell them, point first, that it did not work and why, from the report, in one or two short lines; they can open its run, ${findRun}.`,
     missed:
       task.by !== undefined && now >= task.by
-        ? `Tell them it did not run: hopkins was offline at ${when}, and its deadline (${formatWhen(task.by, cfg.tz, now, cfg.clock)}) passed before it could. One or two short lines.`
-        : `Tell them it did not start at ${when} because hopkins was offline then, and that they can tap Do it now or cancel it on hopkins's Today screen. One or two short lines.`,
+        ? `Tell them it did not run: ${whoWasOffline(task)} was offline at ${when}, and its deadline (${formatWhen(task.by, cfg.tz, now, cfg.clock)}) passed before it could. One or two short lines.`
+        : `Tell them it did not start at ${when} because ${whoWasOffline(task)} was offline then, and that they can tap Do it now or cancel it on hopkins's Today screen. One or two short lines.`,
   };
   // When they reply here, the conversation passes the answer on: it needs the task's id for that.
   // The question's mark goes with the answer: if the run has asked something else by then, hopkins says so instead.
@@ -282,10 +286,12 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
       ? [`(For later: if they answer this in this conversation, in any words, pass their words on unchanged with hopkins_task, action "answer", id "${task.id}", asked "${askedIdOf(task.report)}", then confirm in one line from its result.)`]
       : [];
   // One run of a recurring task: which run it was, and when the next comes, so the message can say both briefly.
-  const seriesLine = series && task.series ? ` (${runName(task.series.at, cfg, now)} of a task that repeats ${series.words}${series.nextAt ? `; next run ${formatWhen(series.nextAt, cfg.tz, now, cfg.clock)}` : ""})` : ` (set for ${when})`;
+  const seriesLine = series && task.series ? ` (${runName(task.series.at, cfg, now)}${onComputer(task)} of a task that repeats ${series.words}${series.nextAt ? `; next run ${formatWhen(series.nextAt, cfg.tz, now, cfg.clock)}` : ""})` : ` (set for ${when}${onComputer(task)})`;
   const seriesAsk = series
     ? ` It is one run of a recurring task: open with its name in two to five words and the run's time ("cloud auth refresh, 4pm run: …").${state === "failed" && series.nextAt ? " Say when the next run is." : ""}`
     : "";
+  // Several of their computers may do the same thing: which one this is about belongs in the name.
+  const computerAsk = task.computer ? ` It was for their computer ${quote(task.computer.name)}: name that computer in the opening words ("web check-in on ${task.computer.name}: …").` : "";
   return [
     `<hopkins:task id="${delivery.id}" task="${task.id}" status="${state}">`,
     `1. ${quote(task.text)}${seriesLine}`,
@@ -294,7 +300,7 @@ export function taskCueText(delivery: Delivery, task: Task, now: number, cfg: Co
     ...(retryAt !== undefined && task.retry ? [`hopkins's reason to try again: ${quote(task.retry.reason)}`] : []),
     `</hopkins:task>`,
     // The push shows only the opening words, so they have to say which task this is.
-    `${ask[state] ?? ask.done} Open with the task in two to five words and a colon, so the notification alone says which task it is and how it went ("Goa web check-in: done, seat 14A.").${seriesAsk} No other preamble. Only the message.`,
+    `${ask[state] ?? ask.done} Open with the task in two to five words and a colon, so the notification alone says which task it is and how it went ("Goa web check-in: done, seat 14A.").${seriesAsk}${computerAsk} No other preamble. Only the message.`,
     ...relay,
   ].join("\n");
 }

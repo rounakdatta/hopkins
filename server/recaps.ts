@@ -2,7 +2,7 @@
 // a day at the chosen time. If hopkins was down at that time it still sends
 // within three hours; later than that, the day's recap is skipped, not stacked.
 
-import type { RecapKind, Reminder, Task } from "../shared/model";
+import type { Computer, RecapKind, Reminder, Task } from "../shared/model";
 import { addDays, formatClock, formatLocalDate, localDateOf, timeLabel, zonedToInstant } from "../shared/time";
 import { liveSeries, timesBetween, wordsOf } from "./series-view";
 import { parseTimeOfDay } from "../shared/when";
@@ -36,6 +36,8 @@ export interface RecapData {
 export interface SeriesTimes {
   text: string;
   scope: string;
+  /** Where it runs, when that is another computer. */
+  computer?: Computer;
   times: string[];
   /** "5 times a day", for the note to say it repeats. */
   repeat: string;
@@ -158,6 +160,6 @@ export class Recaps {
       .map((s) => ({ s, times: timesBetween(s, start, end, now, 48) }))
       .filter((x) => x.times.length > 0)
       .sort((a, b) => a.times[0]! - b.times[0]!)
-      .map(({ s, times }) => ({ text: s.text, scope: s.scope, times: times.map((t) => timeLabel(t, c.tz, c.clock)), repeat: wordsOf(s, c).short }));
+      .map(({ s, times }) => ({ text: s.text, scope: s.scope, ...(s.computer ? { computer: s.computer } : {}), times: times.map((t) => timeLabel(t, c.tz, c.clock)), repeat: wordsOf(s, c).short }));
   }
 }

@@ -1,5 +1,6 @@
 // Builds the Today view the app renders.
 
+import { isAway, onComputer, whoWasOffline } from "../shared/computers";
 import type { BackfillState, NoticedItem, Reminder, TodayItem, TodayView } from "../shared/model";
 import type { Suggestions } from "./noticing";
 import { addDays, dayLabel, formatClock, formatLocalDate, localDateOf, longDate, timeLabel, weekdayOf, zonedToInstant, formatWhen } from "../shared/time";
@@ -23,7 +24,8 @@ export interface Health {
 }
 
 function sourceLabel(r: Reminder): string | null {
-  if (r.source.agentTitle) return r.source.agentTitle;
+  if (r.source.agentTitle) return `${r.source.agentTitle}${onComputer(r.source)}`;
+  if (r.source.computer) return r.source.computer.name;
   if (r.source.via === "thread") return "hopkins";
   if (r.source.via === "today") return "Today";
   if (r.source.via === "import") return "history";
@@ -172,10 +174,12 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
       when: tasks!.describe(t, now),
       // Running: since when it has been working (an answer restarts that), not when it was due. Paused:
       // a group of its own on the table, never under a day it no longer keeps.
-      day: t.state === "needs-you" && t.hold?.kind === "paused" ? "Paused" : dayLabel(t.state === "running" ? (t.startedAt ?? t.dueAt) : t.hold?.kind === "capacity" ? now : t.dueAt, cfg.tz, now),
-      // Queued for room: no time of its own, it goes as soon as there is room.
+      day: t.state === "needs-you" && t.hold?.kind === "paused" ? "Paused" : dayLabel(t.state === "running" ? (t.startedAt ?? t.dueAt) : t.hold?.kind === "capacity" || isAway(t) ? now : t.dueAt, cfg.tz, now),
+      // Queued for room, or for a computer that is away: no time of its own, it goes as soon as there is room or the computer is back.
       time:
-        t.state === "scheduled" && t.hold?.kind === "capacity"
+        t.state === "scheduled" && isAway(t)
+          ? `When ${t.computer!.name} is back`
+          : t.state === "scheduled" && t.hold?.kind === "capacity"
           ? "When there is room"
           : t.state === "needs-you" && t.hold?.kind === "paused"
             ? "When you resume it"
@@ -183,6 +187,8 @@ export function buildToday(store: Store, reminders: Reminders, cfg: Config, now:
       report: (t.report ?? t.error ?? null)?.slice(0, 400) ?? null,
       ...(t.state === "needs-you" && t.unreported ? { unreported: true } : {}),
       agentId: t.agentId,
+      ...(t.computer ? { computer: t.computer } : {}),
+      ...(t.state === "missed" && t.away ? { absent: whoWasOffline(t) } : {}),
       scope: t.scope,
       retry: t.state === "scheduled" && t.retry ? { n: t.retry.n, of: t.retry.of, why: t.retry.why.slice(0, 300) } : null,
       ...(t.tries?.length ? { tries: t.tries.map((x) => ({ when: formatWhen(x.at, cfg.tz, now, cfg.clock), outcome: x.outcome, why: x.why.slice(0, 200) })) } : {}),

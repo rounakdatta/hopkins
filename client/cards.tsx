@@ -7,7 +7,7 @@ import { Platform, Pressable, Text, View } from "react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { answerLabel, type AnswerValue, type CheckinBrief } from "../shared/checkin";
-import type { BasketEntry, MachineItem, PileCard, SeriesItem, TaskAction, TodayItem, TodayView } from "../shared/model";
+import type { BasketEntry, Computer, MachineItem, PileCard, SeriesItem, TaskAction, TodayItem, TodayView } from "../shared/model";
 import { joinList } from "../shared/series";
 import { backfillRpc, taskAnswerRpc, taskRpc } from "../shared/rpc";
 import { Answer, lastMood, Record, useAnswer } from "./checkin";
@@ -17,7 +17,8 @@ import { fade, space, tabular, touch, type Colors } from "./theme";
 import { answerShown, seriesLast, seriesMeta, spokenAt, yesNoQuestion, type TaskItem } from "./words";
 
 export type Act = (id: string, action: "done" | "drop" | "snooze", until?: string) => Promise<boolean>;
-export type OpenAgent = ((agentId: string) => void) | null;
+/** Opens a conversation; on another computer when its id is given (see shared/model.ts, Computer). */
+export type OpenAgent = ((agentId: string, computer?: string) => void) | null;
 
 const TOUCH = touch;
 
@@ -40,12 +41,13 @@ function Mark(props: { colors: Colors; icon: string; text: string; tint?: string
   );
 }
 
-/** Marks for the exception only: important, and work (personal is the default). */
-function Exceptions(props: { colors: Colors; important?: boolean; scope?: string }) {
-  if (!props.important && props.scope !== "work") return null;
+/** Marks for the exception only: important, another computer (hopkins's own is the default), and work (personal is). */
+function Exceptions(props: { colors: Colors; important?: boolean; scope?: string; computer?: Computer | undefined }) {
+  if (!props.important && props.scope !== "work" && !props.computer) return null;
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
       {props.important ? <Icon name="Flag" size={13} color={props.colors.statusWarning} /> : null}
+      {props.computer ? <Tag colors={props.colors} label={clip(props.computer.name, 18)} a11y={`on ${props.computer.name}`} /> : null}
       {props.scope === "work" ? <Tag colors={props.colors} label="work" /> : null}
     </View>
   );
@@ -223,9 +225,10 @@ export function taskStatus(task: TaskItem): string {
       // Only a question is something to answer; a run that stopped without a word just needs a look.
       return task.unreported ? "Stopped without saying how it went" : "Needs your answer";
     case "missed":
-      return `Didn't start ${spokenAt(task.day, task.time, task.when)}: hopkins was offline`;
+      return `Didn't start ${spokenAt(task.day, task.time, task.when)}: ${task.absent ?? "hopkins"} was offline`;
     case "running":
       // The line under it says how long it has been at it and when it last showed life: said once.
+      if (live?.state === "away") return `${task.computer?.name ?? "Its computer"} is offline`;
       if (live?.state === "stalled") return "Stalled: it may be stuck";
       if (live?.state === "quiet") return "Quiet for a while";
       if (live?.elapsed) return `Working on it · ${live.elapsed}`;
@@ -234,6 +237,7 @@ export function taskStatus(task: TaskItem): string {
       if (live?.state === "resuming") return live.until ? `Picking it up again ${live.until}` : "Picking it up again";
       if (live?.state === "limit") return `Waiting for the usage limit · carries on ${live.until ?? "after its reset"}`;
       if (live?.state === "queued") return "Queued: waiting for capacity";
+      if (live?.state === "away") return `Waiting for ${task.computer?.name ?? "its computer"}`;
       return task.retry ? `Trying again ${spokenAt(task.day, task.time, task.when)} · try ${task.retry.n} of ${task.retry.of}` : `hopkins will do this ${spokenAt(task.day, task.time, task.when)}`;
     case "done":
       return task.tries?.length ? `Done on try ${task.tries.length + 1}` : "Done";
@@ -248,7 +252,7 @@ export function taskStatus(task: TaskItem): string {
 function TaskHandFaceView(props: { task: TaskItem; colors: Colors; openAgent: OpenAgent }) {
   const { task, colors } = props;
   const { busy, run } = useTaskAction(task.id);
-  const openRun = task.agentId && props.openAgent ? () => props.openAgent!(task.agentId!) : null;
+  const openRun = task.agentId && props.openAgent ? () => props.openAgent!(task.agentId!, task.computer?.id) : null;
   const step = task.live?.step ?? null;
   // The status line already says a pause or a permission; the report would only say it again.
   const said = task.question ?? (step || task.live?.state === "paused" || task.live?.state === "permission" ? null : task.report);
@@ -281,7 +285,7 @@ function TaskHandFaceView(props: { task: TaskItem; colors: Colors; openAgent: Op
           </ChoiceRow>
         </View>
       </View>
-      <Exceptions colors={colors} scope={task.scope} />
+      <Exceptions colors={colors} scope={task.scope} computer={task.computer} />
     </View>
   );
 }
@@ -406,7 +410,7 @@ function SeriesComing(props: { colors: Colors; series: SeriesItem }) {
         <Text style={[type.small, tabular, { color: colors.foregroundMuted, fontWeight: "600", flex: 1, letterSpacing: 0.2 }]} numberOfLines={1}>
           {series.state === "paused" ? "Paused" : (series.time ?? "")}
         </Text>
-        <Exceptions colors={colors} scope={series.scope} />
+        <Exceptions colors={colors} scope={series.scope} computer={series.computer} />
       </View>
       <Text style={[type.title, { color: colors.foreground }]}>{series.text}</Text>
       <Mark colors={colors} icon="Repeat" tint={series.state === "paused" ? colors.foregroundMuted : colors.accent} text={seriesMeta(series)} />
@@ -431,7 +435,7 @@ function ComingFaceView(props: { colors: Colors } & ({ kind: "reminder"; item: T
         <Text style={[type.small, tabular, { color: colors.foregroundMuted, fontWeight: "600", flex: 1, letterSpacing: 0.2 }]} numberOfLines={1}>
           {time ?? (props.kind === "reminder" ? props.item.when : props.task.when)}
         </Text>
-        {props.kind === "reminder" ? <Exceptions colors={colors} important={props.item.important} scope={props.item.scope} /> : <Exceptions colors={colors} scope={props.task.scope} />}
+        {props.kind === "reminder" ? <Exceptions colors={colors} important={props.item.important} scope={props.item.scope} /> : <Exceptions colors={colors} scope={props.task.scope} computer={props.task.computer} />}
       </View>
       <Text style={[type.title, { color: colors.foreground }]}>{text}</Text>
       {props.kind === "task" ? (
@@ -460,7 +464,7 @@ function ComingFaceView(props: { colors: Colors } & ({ kind: "reminder"; item: T
 }
 
 /** How a waiting task marks why it waits. */
-const HOLD_ICON: Record<string, string> = { resuming: "RotateCcw", limit: "Timer", queued: "Hourglass", paused: "Pause", "sign-in": "KeyRound", prereq: "KeyRound", permission: "KeyRound" };
+const HOLD_ICON: Record<string, string> = { away: "CloudOff", resuming: "RotateCcw", limit: "Timer", queued: "Hourglass", paused: "Pause", "sign-in": "KeyRound", prereq: "KeyRound", permission: "KeyRound" };
 
 /** A card in the machine: what is being done, and since when. The drum above is its spinner. */
 function MachineFaceView(props: { item: MachineItem; colors: Colors; ink?: string }) {
@@ -473,7 +477,8 @@ function MachineFaceView(props: { item: MachineItem; colors: Colors; ink?: strin
         style={[type.meta, { color: props.ink ?? colors.foregroundMuted, fontWeight: "600", paddingBottom: 5, marginBottom: 2, borderBottomWidth: 1, borderColor: fade(props.ink ?? colors.foregroundMuted, 0.18) }]}
         numberOfLines={1}
       >
-        {item.kind === "check" ? "Checking whether it can stop" : item.kind === "history" ? "Reading history" : item.live === "stalled" ? "Stalled" : item.live === "quiet" ? "Quiet" : "Working on it"}
+        {item.kind === "check" ? "Checking whether it can stop" : item.kind === "history" ? "Reading history" : item.live === "stalled" ? "Stalled" : item.live === "quiet" ? "Quiet" : item.live === "away" ? "Offline" : "Working on it"}
+        {item.computer ? ` · ${clip(item.computer.name, 18)}` : ""}
       </Text>
       <Text style={[type.title, { color: colors.foreground }]}>{item.kind === "history" ? "Your past conversations" : item.text}</Text>
       {item.progress ? (
@@ -536,7 +541,7 @@ function BasketFaceView(props: { entry: BasketEntry; colors: Colors; full?: bool
         <Text style={[type.title, { color: colors.foreground, flex: 1, minWidth: 0 }]}>{entry.text}</Text>
         {/* The corner: when it landed, and what it cost, stamped beneath like a receipt's. */}
         <View style={{ alignItems: "flex-end", gap: 6, paddingTop: 2 }}>
-          <Text style={[type.small, tabular, { color: colors.foregroundMuted }]}>{entry.time}</Text>
+          <Text style={[type.small, tabular, { color: colors.foregroundMuted }]}>{entry.computer ? `${clip(entry.computer.name, 14)} · ` : ""}{entry.time}</Text>
           <Stamp colors={colors} usd={entry.costUsd} />
         </View>
       </View>
@@ -580,7 +585,7 @@ function PileFaceView(props: { card: PileCard; colors: Colors }) {
           <Mark colors={colors} icon="Repeat" text={repeatWithout(card.repeat, card.time)!} />
         ) : null}
       </View>
-      <Exceptions colors={colors} important={card.important} scope={card.scope} />
+      <Exceptions colors={colors} important={card.important} scope={card.scope} computer={card.computer} />
     </View>
   );
 }
@@ -612,6 +617,15 @@ function Fact(props: { colors: Colors; icon: string; children: React.ReactNode; 
 }
 
 const factText = (colors: Colors) => [type.meta, { color: colors.foreground }];
+
+/** Which of their computers it is for; nothing for the one hopkins is on. */
+function Where(props: { colors: Colors; computer: Computer | undefined }) {
+  return props.computer ? (
+    <Fact colors={props.colors} icon="Monitor">
+      <Text style={factText(props.colors)}>On {props.computer.name}</Text>
+    </Fact>
+  ) : null;
+}
 
 /** A reminder, picked up: everything about it, and every action. */
 export function ReminderDetails(props: { item: TodayItem; colors: Colors; busy: boolean; act: Act; snoozeOptions: TodayView["snoozeOptions"]; waiting: boolean; onDone: () => void }) {
@@ -715,7 +729,7 @@ function Tries(props: { colors: Colors; tries: NonNullable<TaskItem["tries"]> })
 export function TaskDetails(props: { task: TaskItem; colors: Colors; openAgent: OpenAgent; onDone: () => void }) {
   const { task, colors } = props;
   const { busy, run } = useTaskAction(task.id);
-  const openRun = task.agentId && props.openAgent ? () => props.openAgent!(task.agentId!) : null;
+  const openRun = task.agentId && props.openAgent ? () => props.openAgent!(task.agentId!, task.computer?.id) : null;
   const live = task.live ?? null;
   const urgent = (task.state === "needs-you" && live?.state !== "paused") || task.state === "missed";
   const stalled = live?.state === "stalled";
@@ -740,7 +754,7 @@ export function TaskDetails(props: { task: TaskItem; colors: Colors; openAgent: 
           </Fact>
         ) : null}
         {live?.line && task.state === "running" ? (
-          <Fact colors={colors} icon="Activity" tint={stalled ? colors.statusWarning : colors.accent}>
+          <Fact colors={colors} icon={live.state === "away" ? "CloudOff" : "Activity"} tint={stalled ? colors.statusWarning : colors.accent}>
             <Text style={[factText(colors), tabular]}>{live.line}</Text>
           </Fact>
         ) : null}
@@ -772,6 +786,7 @@ export function TaskDetails(props: { task: TaskItem; colors: Colors; openAgent: 
         {c?.answer ? <AnswerBox task={task} colors={colors} onSent={props.onDone} /> : null}
         {task.tries?.length ? <Tries colors={colors} tries={task.tries} /> : null}
         {task.runs && (task.runs.length > 1 || task.runs.some((r) => r.resumes > 0)) ? <RunHistory colors={colors} runs={task.runs} /> : null}
+        <Where colors={colors} computer={task.computer} />
         {task.scope === "work" ? <Fact colors={colors} icon="Briefcase"><Text style={factText(colors)}>Work</Text></Fact> : null}
       </View>
       <ChoiceRow>
@@ -822,7 +837,7 @@ export function SeriesDetails(props: { series: SeriesItem; colors: Colors; openA
         ) : null}
         {series.running ? (
           <Fact colors={colors} icon="Play" tint={colors.accent}>
-            <Text style={factText(colors)}>Working on it since {series.running.since}.</Text>
+            <Text style={factText(colors)}>{series.running.away ? `Started ${series.running.since}. ${series.computer?.name ?? "Its computer"} is offline now, so its run may still be going there.` : `Working on it since ${series.running.since}.`}</Text>
           </Fact>
         ) : null}
         {series.recent.length ? (
@@ -837,7 +852,7 @@ export function SeriesDetails(props: { series: SeriesItem; colors: Colors; openA
                     <Text style={tabular}>{r.when}</Text>: {SERIES_OUTCOME[r.outcome] ?? r.outcome}
                     {r.line ? ` · ${r.line}` : ""}
                   </Text>
-                  {r.agentId && props.openAgent ? <TextLink colors={colors} label="Open" a11y={`Open the ${r.when} run`} onPress={() => props.openAgent!(r.agentId!)} /> : null}
+                  {r.agentId && props.openAgent ? <TextLink colors={colors} label="Open" a11y={`Open the ${r.when} run`} onPress={() => props.openAgent!(r.agentId!, series.computer?.id)} /> : null}
                 </View>
               ))}
             </View>
@@ -864,6 +879,7 @@ export function SeriesDetails(props: { series: SeriesItem; colors: Colors; openA
             <Text style={factText(colors)}>Quiet when healthy: a healthy report is kept here, not sent to you.</Text>
           </Fact>
         ) : null}
+        <Where colors={colors} computer={series.computer} />
         {series.scope === "work" ? <Fact colors={colors} icon="Briefcase"><Text style={factText(colors)}>Work</Text></Fact> : null}
       </View>
       <ChoiceRow>
@@ -904,7 +920,7 @@ export function MachineDetails(props: { item: MachineItem; task: TaskItem | null
   const toast = useToast();
   if (item.kind === "task" && props.task) return <TaskDetails task={props.task} colors={colors} openAgent={props.openAgent} onDone={props.onDone} />;
   if (item.kind === "task") {
-    const openRun = item.agentId && props.openAgent ? () => props.openAgent!(item.agentId!) : null;
+    const openRun = item.agentId && props.openAgent ? () => props.openAgent!(item.agentId!, item.computer?.id) : null;
     return (
       <>
         <DetailHead colors={colors} kicker={item.since ? `Working on it since ${item.since}` : "Working on it"} title={item.text} />
@@ -951,7 +967,7 @@ export function MachineDetails(props: { item: MachineItem; task: TaskItem | null
 export function BasketDetails(props: { entry: BasketEntry; colors: Colors; openAgent: OpenAgent; record: CheckinBrief | null; onDone: () => void }) {
   const { entry, colors } = props;
   const { busy, run } = useTaskAction(entry.id);
-  const openRun = entry.kind === "task" && entry.agentId && props.openAgent ? () => props.openAgent!(entry.agentId!) : null;
+  const openRun = entry.kind === "task" && entry.agentId && props.openAgent ? () => props.openAgent!(entry.agentId!, entry.computer?.id) : null;
   const failed = entry.outcome === "failed";
   return (
     <>
@@ -985,12 +1001,13 @@ export function BasketDetails(props: { entry: BasketEntry; colors: Colors; openA
                   <Text style={tabular}>{r.time}</Text>: {r.outcome === "failed" ? "didn't work" : r.outcome}
                   {r.detail ? ` · ${clip(firstLine(r.detail), 110)}` : ""}
                 </Text>
-                {r.agentId && props.openAgent ? <TextLink colors={colors} label="Open" a11y={`Open the run from ${r.time}`} onPress={() => props.openAgent!(r.agentId!)} /> : null}
+                {r.agentId && props.openAgent ? <TextLink colors={colors} label="Open" a11y={`Open the run from ${r.time}`} onPress={() => props.openAgent!(r.agentId!, entry.computer?.id)} /> : null}
               </View>
             ))}
           </View>
         </Fact>
       ) : null}
+      <Where colors={colors} computer={entry.computer} />
       {priceTag(entry.costUsd) ? (
         <Fact colors={colors} icon="Coins">
           <Text style={factText(colors)}>

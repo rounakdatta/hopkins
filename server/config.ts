@@ -63,6 +63,8 @@ export interface Config {
   /** The bills feed, or "" for none. */
   billsUrl: string;
   billRules: BillRules;
+  /** The other computers whose chats use this hopkins, each by its id or its name in Paseo. */
+  chatsFrom: string[];
 }
 
 export function expandHome(p: string): string {
@@ -109,6 +111,7 @@ export function resolveConfig(values: HopkinsSettings, dataDir: string): Config 
     closeDoneRunsAfterMs: values.closeDoneRuns ? values.closeDoneRunsAfterSeconds * 1_000 : null,
     billsUrl: values.billsUrl.trim(),
     billRules: billRulesOf(values),
+    chatsFrom: values.chatsFrom.map((c) => c.trim()).filter(Boolean),
   };
 }
 

@@ -4,6 +4,7 @@
 # seeds the scripted tasks (scripts/sim/seed-tasks.ts) while hopkins is out of the daemon; with
 # SEED_LIFE=1 it first lays down the preview's fortnight of sample life (scripts/preview/seed.ts).
 # SIM_TZ: the time zone (default Asia/Kolkata). BILLS_URL: a bills feed to read (docs/bills.md).
+# SETTINGS: more of hopkins's settings, as JSON, on top of these ({"useAnother":true}).
 # Its settings survive a reinstall (removing a plugin deletes them, so they are written back).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
@@ -32,6 +33,7 @@ node -e '
     archiveRunsAfterDays: 0, maxLoadPerCore: 0, minFreeMemoryPercent: 0,
     closeDoneRuns: process.env.CLOSE_DONE !== "0", closeDoneRunsAfterSeconds: Number(process.env.CLOSE_AFTER_SECONDS || 60),
     billsUrl: process.env.BILLS_URL || "",
+    ...JSON.parse(process.env.SETTINGS || "{}"),
   };
   fs.writeFileSync(file, JSON.stringify({ version: 1, values }, null, 2), { mode: 0o600 });
 ' "$settings" "$work" "$tz"

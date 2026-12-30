@@ -37,6 +37,7 @@ export interface ChangeInput {
 }
 
 /** A check-in asks every time it comes back, so it has to come back. */
+export const noReminder = (id: string) => `no reminder with id ${id}; use hopkins_reminders to find it`;
 const ASK_NEEDS_REPEAT = "a check-in asks every time it comes back, so it needs a repeat (e.g. daily); for a one-off, leave ask out";
 
 export type Result<T> =
@@ -121,7 +122,7 @@ export class Reminders {
     }
     if (!repeat) return { ok: true, dueAt: parsed.instant, anchor: formatLocalIso(parsed.local), assumed: parsed.assumed };
     const first = firstOccurrence(parsed.local, repeat, ctx.tz);
-    if (!first) return { ok: false, error: "that repeat never fires after the given start (check `until`)" };
+    if (!first) return { ok: false, error: "that repeat never comes round after the given start (check `until`, and that there is such a day)" };
     return { ok: true, dueAt: first.instant, anchor: formatLocalIso(parsed.local), assumed: parsed.assumed };
   }
 
@@ -181,6 +182,8 @@ export class Reminders {
           r.text.toLowerCase() === text.toLowerCase() &&
           r.state === state &&
           Boolean(r.repeat) === Boolean(repeat.repeat) &&
+          // Set on another computer, it is that one's: the chats there see and change only theirs.
+          r.source.computer?.id === source.computer?.id &&
           (dueAt === null ? r.dueAt === null : r.dueAt !== null && Math.abs(r.dueAt - dueAt) < 60_000),
       );
     if (dup) return { ok: true, reminder: dup, confirmation: this.confirmation(dup, "Already set"), duplicate: true };
@@ -240,7 +243,7 @@ export class Reminders {
       }
     });
     if (query && query.trim()) {
-      const words = query.toLowerCase().split(/\W+/).filter((w) => w.length > 1);
+      const words = query.slice(0, MAX_TEXT).toLowerCase().split(/\W+/).filter((w) => w.length > 1);
       items = items
         .map((r) => ({ r, score: words.filter((w) => r.text.toLowerCase().includes(w)).length }))
         .filter((x) => x.score > 0)
@@ -254,7 +257,7 @@ export class Reminders {
 
   change(id: string, patch: ChangeInput): Result<{ reminder: Reminder; confirmation: string }> {
     const current = this.get(id);
-    if (!current) return { ok: false, error: `no reminder with id ${id}; use hopkins_reminders to find it` };
+    if (!current) return { ok: false, error: noReminder(id) };
     const r: Reminder = structuredClone(current);
     const now = this.clock.now();
     let assumed: string | undefined;
@@ -344,7 +347,7 @@ export class Reminders {
    */
   close(id: string, as: "done" | "dropped"): Result<{ reminder: Reminder; confirmation: string }> {
     const current = this.get(id);
-    if (!current) return { ok: false, error: `no reminder with id ${id}; use hopkins_reminders to find it` };
+    if (!current) return { ok: false, error: noReminder(id) };
     const r: Reminder = structuredClone(current);
     const now = this.clock.now();
     let confirmation: string;

@@ -20,6 +20,7 @@ import type { AddressInfo } from "node:net";
 import type { PaseoApi } from "./paseo-link";
 import type { AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import type { ToolAnswer } from "../shared/calls";
 import { errorText, type Logger } from "./log";
 
 export interface AgentInfo {
@@ -77,7 +78,10 @@ export const SERVER_INSTRUCTIONS =
   "hopkins keeps the user's reminders and brings each one back in the Paseo app when it is due. " +
   "When the user asks to be reminded of something (\"remind me to …\", \"don't let me forget …\"), set it with hopkins_remind " +
   "(load it with your tool search if it is not loaded yet). Use hopkins_reminders to look reminders up, and " +
-  "hopkins_change_reminder / hopkins_close_reminder to move or close them.";
+  "hopkins_change_reminder / hopkins_close_reminder to move or close them. " +
+  "When something is to be done later, or again and again (\"every morning, check …\"), set it with hopkins_task rather than " +
+  "with cron, a schedule or a heartbeat of another tool, unless the user asks for that one by name: hopkins shows it to them, " +
+  "keeps it going and tells them how it went.";
 
 export const BRIDGE_FILE = "mcp-bridge.mjs";
 const TOKEN_FILE = "mcp-token";
@@ -137,6 +141,8 @@ export class HopkinsMcpServer {
     private readonly paseo: () => PaseoApi | null,
     private readonly dataDir: string,
     private readonly threadId: () => string | null = () => null,
+    /** Why the conversation's own calls are refused right now, or null when they are not (see PaseoThreadPort.refusal). */
+    private readonly guard: () => Promise<string | null> = async () => null,
   ) {}
 
   private writePrivate(name: string, content: string): void {
@@ -308,28 +314,14 @@ export class HopkinsMcpServer {
   }
 
   private async call(params: Record<string, unknown>, caller: Caller): Promise<unknown> {
-    const tool = this.tools.find((t) => t.name === params.name);
-    if (!tool) return { content: [{ type: "text", text: `Unknown tool: ${String(params.name)}` }], isError: true };
-    const parsed = tool.input.safeParse(params.arguments ?? {});
-    if (!parsed.success) {
-      const problems = parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
-      return { content: [{ type: "text", text: `Invalid arguments: ${problems}` }], isError: true };
-    }
+    const refused = caller.keyed ? await this.guard() : null;
+    if (refused) return { content: [{ type: "text", text: refused }], isError: true };
     const found = await this.agentFor(caller.id);
     // The conversation may have changed while that was looked up: a name is still not enough.
     // (The tools check who asked before they await anything, so nothing can change after this.)
     const agent = !caller.keyed && found.id === this.threadId() ? unknownAgent("") : found;
-    try {
-      const result = await tool.execute(parsed.data, {
-        agent: { ...agent, parentAgentId: null, background: false, metadata: {} },
-        paseo: this.paseo() as PaseoApi,
-        signal: AbortSignal.timeout(60_000),
-      });
-      return { content: [{ type: "text", text: result.text ?? "" }], ...(result.isError ? { isError: true } : {}) };
-    } catch (err) {
-      this.log.error("tool failed", { tool: tool.name, error: errorText(err) });
-      return { content: [{ type: "text", text: `hopkins hit an error: ${errorText(err)}` }], isError: true };
-    }
+    const { text, isError } = await runTool(this.tools, String(params.name), params.arguments, agent, this.paseo(), this.log);
+    return { content: [{ type: "text", text }], ...(isError ? { isError } : {}) };
   }
 
   /** The asking agent; its title is looked up when the session opened without one yet. */
@@ -349,6 +341,25 @@ export class HopkinsMcpServer {
       // A missing title only makes the "set in …" line vaguer.
     }
     return known;
+  }
+}
+
+/** Runs one of the tools for an agent, here or on another computer. Never throws: what went wrong is the answer. */
+export async function runTool(tools: readonly AgentToolDefinition[], name: string, args: unknown, agent: AgentInfo, paseo: PaseoApi | null, log: Logger): Promise<ToolAnswer> {
+  const tool = tools.find((t) => t.name === name);
+  if (!tool) return { text: `Unknown tool: ${name}`, isError: true };
+  const parsed = tool.input.safeParse(args ?? {});
+  if (!parsed.success) return { text: `Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`, isError: true };
+  try {
+    const result = await tool.execute(parsed.data, {
+      agent: { ...agent, parentAgentId: null, background: false, metadata: {} },
+      paseo: paseo as PaseoApi,
+      signal: AbortSignal.timeout(60_000),
+    });
+    return { text: result.text ?? "", ...(result.isError ? { isError: true } : {}) };
+  } catch (err) {
+    log.error("tool failed", { tool: tool.name, error: errorText(err) });
+    return { text: `hopkins hit an error: ${errorText(err)}`, isError: true };
   }
 }
 

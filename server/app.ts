@@ -1,46 +1,52 @@
-// Wires hopkins into the plugin host: settings, the agent tools, the app's
-// RPCs, its own daemon connection and the scheduler. Nothing here may throw
-// into Paseo: a throwing session-open hook would stop agents from opening.
+// Wires the hopkins that keeps things (roles.ts) into the plugin host: settings, the
+// agent tools, the app's RPCs, its own daemon connection and the scheduler. Nothing here
+// may throw into Paseo: a throwing session-open hook would stop agents from opening.
 
 import fs from "node:fs";
 import path from "node:path";
-import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
-import type { TodayView } from "../shared/model";
-import { actRpc, answerRpc, backfillRpc, checkinWatch, dayRpc, daysRpc, noticedRpc, recapsRpc, runFocusRpc, runsWatch, suggestionRpc, taskAnswerRpc, taskRpc, todayRpc, todayWatch } from "../shared/rpc";
+import type { PluginSettingsState } from "@getpaseo/plugin/server";
+import type { PlaceView } from "../shared/calls";
+import type { Computer, TodayView } from "../shared/model";
+import { actRpc, answerRpc, backfillRpc, checkinWatch, dayRpc, daysRpc, noticedRpc, placeWatch, recapsRpc, runFocusRpc, runsWatch, suggestionRpc, taskAnswerRpc, taskRpc, todayRpc, todayWatch } from "../shared/rpc";
 import type { RunsView } from "../shared/runs";
 import { card as checkinCard, CheckIns } from "./checkins";
 import { localDateOf, zonedToInstant } from "../shared/time";
 import { hopkinsSettings, settingsSchema, type HopkinsSettings } from "../shared/settings";
+import { attachTools } from "./attach";
 import { Backfill } from "./backfill";
+import { Callers } from "./callers";
+import { Computers } from "./computers";
 import { billWords } from "./bill-view";
 import { Bills } from "./bills";
 import { resolveConfig, scopeFor, type Config } from "./config";
 import { defaultDeliveryOptions, DeliveryQueue, isNight, type RecapSource } from "./delivery";
+import { released, type Host } from "./host";
 import { consoleLogger, errorText, type Logger } from "./log";
 import { AnthropicLlm, patient, readCredentials, sleepFor } from "./llm";
 import { Retries } from "./retry";
-import { HopkinsMcpServer, MCP_SERVER_NAME, THREAD_AGENT_MARKER } from "./mcp-server";
+import { HopkinsMcpServer, THREAD_AGENT_MARKER } from "./mcp-server";
 import { LiveNoticer, Suggestions } from "./noticing";
-import { PaseoLink } from "./paseo-link";
+import { openThere, PaseoLink } from "./paseo-link";
+import { openThings } from "./place";
 import { Recaps } from "./recaps";
 import { Reminders, systemClock, type Clock } from "./reminders";
 import { Scheduler } from "./scheduler";
 import { PaseoTaskPort, TASK_LABEL } from "./task-port";
 import { TabCloser } from "./tab-closer";
-import { TaskRunner, Tasks } from "./tasks";
+import { TaskRunner, Tasks, type On, type PortFor } from "./tasks";
 import { SeriesBook } from "./series";
 import { fileSignals, hostProbe } from "./signals";
 import { HostPrereqs } from "./prereqs";
 import { Conditions } from "./conditions";
 import { defaultDataDir, Store } from "./store";
-import { PaseoThreadPort, paseoTimelineReader, THREAD_LABEL } from "./thread-port";
+import { PaseoThreadPort, paseoTimelineReader } from "./thread-port";
 import { buildDay, buildDays, parseDate } from "./desk";
 import { buildToday, noticedItems } from "./today";
 import { liveOf } from "./supervision-view";
 import { quote } from "./prompts";
 import type { Task } from "../shared/model";
 import { buildRuns, nameRunWorkspaces, taskTextOf } from "./runs";
-import { createTools } from "./tools";
+import { createTools, type ToolDeps } from "./tools";
 
 export interface StartOptions {
   dataDir?: string;
@@ -54,7 +60,7 @@ export interface StartOptions {
   nameRunsRetryMs?: number;
 }
 
-export function startHopkins(server: PluginServerContext, options: StartOptions = {}): () => void {
+export function startHopkins(server: Host, options: StartOptions = {}): () => void {
   const log = options.log ?? consoleLogger;
   const clock = options.clock ?? systemClock;
   const dataDir = options.dataDir ?? defaultDataDir();
@@ -82,10 +88,38 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
   // Tasks: "at 8pm, do X". They start from the scheduler's tick and report through the queue.
   const tasks = new Tasks(store, reminders, clock, getConfig);
   const taskPort = new PaseoTaskPort(link);
+  // The other computers connected to this Paseo: a task can be set to run on one (docs/design/computers.md).
+  const computers = new Computers({
+    origin: () => (link.connected ? link.daemon : null),
+    open: openThere,
+    now: () => clock.now(),
+    log,
+    // Back in reach: what went on there meanwhile is read, and what waited for it starts at once.
+    onReady: (id) => {
+      runner.recover({ computer: { id, name: "" } });
+      callers.reached(id);
+      void scheduler.tick();
+    },
+    onChange: () => changed(),
+    // What Paseo's hooks tell of a run here (below), a run there tells as it happens.
+    onRunEvent: (id, agentId, event, provider) => {
+      const on: On = { computer: { id, name: "" } };
+      if (!runner.isTaskAgent(agentId, on)) return;
+      if (event === "turn-started") return runner.onResumed(agentId, false);
+      if (event === "permission-settled") return runner.onResumed(agentId, true);
+      if (event === "turn-completed" && provider) runner.providerWorks(provider, on);
+      runner.onTurnFinished(agentId, event === "turn-stopped");
+    },
+    onRename: (id, name) => {
+      if (store.renameComputer(id, name)) store.save();
+    },
+  });
+  /** The way to the computer a task runs on: hopkins's own connection, or the one to another computer. */
+  const portFor: PortFor = (on) => (on.computer ? computers.port(on.computer.id) : link.connected ? taskPort : null);
   const runner = new TaskRunner(
     store,
     tasks,
-    () => (link.connected ? taskPort : null),
+    portFor,
     {
       report: (task, now, retryAt) => {
         // Quiet when healthy (a recurring task that asked for it): a done report that matches is kept
@@ -115,8 +149,9 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     changed();
   });
   runner.series = book;
+  runner.absence = (id) => computers.absence(id);
   // A done task's runs close their tabs (archived: nothing is lost) once its report has reached the user.
-  const closer = new TabCloser(store, () => (link.connected ? taskPort : null), clock, getConfig, log, (agentId) => runner.wasAtWork(agentId));
+  const closer = new TabCloser(store, portFor, clock, getConfig, log, (agentId) => runner.wasAtWork(agentId));
   // How runs are watched: their own records, the host's room, and what a task needs before it starts.
   runner.signals = fileSignals;
   runner.host = hostProbe;
@@ -163,7 +198,13 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       } catch (err) {
         log.error("bills could not be looked at", { error: errorText(err) });
       }
+      // The way to a computer is open as long as hopkins has something to do there, or its chats use
+      // this hopkins, and no longer.
+      const callingFrom = served();
+      callers.serve(callingFrom);
+      computers.want([...runner.computersWithWork(now), ...callingFrom.map((c) => c.id)]);
       runner.tick(now);
+      computers.follow(runner.runsElsewhere(now));
       digest(now);
       void closer.tick(now).catch((err) => log.warn("closing finished runs' tabs failed", { error: errorText(err) }));
     },
@@ -251,8 +292,23 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
   const watchers = new Set<(view: TodayView) => void>();
   // The Runs screen: every run, live.
   const runWatchers = new Set<(view: RunsView) => void>();
-  // Each check-in card in the conversation follows its own reminder.
-  const cardWatchers = new Set<() => void>();
+  // Smaller things, each sent only when it reads differently: a check-in card in the conversation, the
+  // place of this hopkins among the user's computers.
+  const followers = new Set<() => void>();
+  const follow = async <T,>(look: () => T, { push, signal }: { push: (event: T) => Promise<void>; signal: AbortSignal }): Promise<void> => {
+    let last: string | null = null;
+    const send = () => {
+      const now = look();
+      const key = JSON.stringify(now);
+      if (key === last) return;
+      last = key;
+      void push(now).catch(() => followers.delete(send));
+    };
+    followers.add(send);
+    send();
+    await released(signal);
+    followers.delete(send);
+  };
   const checkins = new CheckIns(store, clock);
   const problems = (): string[] => [
     ...(link.connected ? [] : [`Not connected to Paseo yet${link.lastError ? ` (${link.lastError})` : ""}.`]),
@@ -293,7 +349,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
   };
   let notifyTimer: ReturnType<typeof setTimeout> | null = null;
   const notifyWatchers = () => {
-    if (notifyTimer || watchers.size + runWatchers.size + cardWatchers.size === 0) return;
+    if (notifyTimer || watchers.size + runWatchers.size + followers.size === 0) return;
     notifyTimer = setTimeout(() => {
       notifyTimer = null;
       if (watchers.size > 0) publishToday(today());
@@ -305,7 +361,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
           for (const push of runWatchers) push(view);
         }
       } else runsKey = null;
-      for (const push of cardWatchers) push();
+      for (const send of followers) send();
     }, NOTIFY_MS);
   };
   const changed = () => {
@@ -356,6 +412,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     }
     // Pick up any task run that was under way when hopkins (or its connection) went away.
     runner.recover();
+    computers.start();
     changed();
     nameOldRuns();
   }
@@ -392,28 +449,22 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
 
   // --- Agent tools -----------------------------------------------------------------
 
-  const tools = createTools({
+  const shared: ToolDeps = {
     reminders,
-    recaps,
-    suggestions,
-    backfill,
     tasks,
     series: book,
     runner,
-    conditions,
+    computers,
     checkins,
     billOf: (r) => billWords(store, r, config, clock.now()),
     config: getConfig,
     clock,
-    isThread: (agentId) => agentId === store.threadAgentId(),
+    isThread: () => false,
     changed,
-  });
-
-  // Providers whose sessions take an extra MCP server. Pi refuses MCP servers (the open
-  // would fail) and Antigravity takes none, so they are left alone.
-  const MCP_PROVIDERS = new Set(["claude", "codex", "opencode"]);
+  };
+  const tools = createTools({ ...shared, recaps, suggestions, backfill, conditions, isThread: (agentId) => agentId === store.threadAgentId() });
   port.toolNames = tools.map((t) => t.name);
-  const mcp = new HopkinsMcpServer(tools, log, () => link.api, dataDir, () => store.threadAgentId());
+  const mcp = new HopkinsMcpServer(tools, log, () => link.api, dataDir, () => store.threadAgentId(), () => port.refusal());
   const mcpReady = mcp
     .start()
     .then(() => {
@@ -426,23 +477,35 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     });
   port.threadMcpServer = async () => ((await mcpReady) ? mcp.configFor(THREAD_AGENT_MARKER) : null);
 
-  server.addHook("agent.open.before", async ({ request }, context) => {
-    // Never throws: a failing session-open hook stops the agent from opening.
-    try {
-      link.adopt(context.paseo);
-      if (request.purpose !== "interactive") return request;
-      // The hopkins conversation carries its own entry from creation; adding ours would collide.
-      // (A hook only sees what plugins add, not the agent's saved servers, so check the label.)
-      if (request.labels?.[THREAD_LABEL] === "thread") return request;
-      mcp.remember({ id: request.agentId, workspaceId: request.workspaceId, cwd: request.cwd, title: request.title, provider: request.provider });
-      if (!MCP_PROVIDERS.has(request.provider) || !mcp.ready || request.mcpServers[MCP_SERVER_NAME]) return request;
-      request.mcpServers[MCP_SERVER_NAME] = mcp.configFor(request.agentId);
-      return request;
-    } catch (err) {
-      log.error("could not attach the hopkins tools", { error: errorText(err) });
-      return undefined;
-    }
+  attachTools(server, mcp, log, (paseo) => link.adopt(paseo));
+
+  // The chats on other computers that use this hopkins (docs/design/computers.md), as far as the settings
+  // name their computer. They have the same tools, narrowed to what is their computer's own.
+  const served = (): Computer[] =>
+    config.chatsFrom.flatMap((asked) => {
+      const found = computers.find(asked);
+      return found.ok && found.computer ? [found.computer] : [];
+    });
+  const callers = new Callers({
+    self: () => computers.self(),
+    there: (id) => computers.there(id),
+    tools: (from) => createTools({ ...shared, from }),
+    onInView: (task, on) => {
+      if (store.getTask(task)?.computer?.id === on.id) closer.noteFocus(task);
+    },
+    onChange: notifyWatchers,
+    now: () => clock.now(),
+    log,
   });
+  const place = (): PlaceView => {
+    const names = new Set(served().map((c) => c.id));
+    return {
+      helper: false,
+      heard: false,
+      open: openThings({ reminders: store.reminders(), tasks: store.tasks(), series: store.series() }),
+      computers: computers.list().map((c) => ({ ...c, served: names.has(c.id), listening: callers.hears(c.id) && computers.there(c.id) !== null })),
+    };
+  };
 
   // A task's run is working again, from now: it started a turn (the user answered it there), or the
   // user settled its permission prompt (that carries on in the same turn, so no turn starts).
@@ -579,21 +642,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
 
   server.handle(checkinWatch, async (input, context) => {
     link.adopt(context.paseo);
-    let last: string | null = null;
-    const push = () => {
-      const card = checkinCard(store.get(input.id), input.occurrence, clock.now());
-      const key = JSON.stringify(card);
-      if (key === last) return;
-      last = key;
-      void context.push(card).catch(() => cardWatchers.delete(push));
-    };
-    cardWatchers.add(push);
-    push();
-    await new Promise<void>((resolve) => {
-      if (context.signal.aborted) resolve();
-      else context.signal.addEventListener("abort", () => resolve(), { once: true });
-    });
-    cardWatchers.delete(push);
+    await follow(() => checkinCard(store.get(input.id), input.occurrence, clock.now()), context);
   });
 
   server.handle(backfillRpc, async (input, context) => {
@@ -614,6 +663,11 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     return { ok: true };
   });
 
+  server.handle(placeWatch, async (_input, context) => {
+    link.adopt(context.paseo);
+    await follow(place, context);
+  });
+
   server.handle(runsWatch, async (_input, context) => {
     link.adopt(context.paseo);
     const push = (view: RunsView) => {
@@ -626,10 +680,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
       runsKey = keyOf(view);
       for (const each of runWatchers) each(view);
     }
-    await new Promise<void>((resolve) => {
-      if (context.signal.aborted) resolve();
-      else context.signal.addEventListener("abort", () => resolve(), { once: true });
-    });
+    await released(context.signal);
     runWatchers.delete(push);
   });
 
@@ -641,10 +692,7 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     watchers.add(push);
     publishToday(today(), push);
     // The subscription lives as long as this promise is pending: settle it only when the app lets go.
-    await new Promise<void>((resolve) => {
-      if (context.signal.aborted) resolve();
-      else context.signal.addEventListener("abort", () => resolve(), { once: true });
-    });
+    await released(context.signal);
     watchers.delete(push);
   });
 
@@ -672,6 +720,8 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     scheduler.stop();
     bills.stop();
     mcp.stop();
+    callers.stop();
+    computers.stop();
     clearInterval(refresh);
     if (notifyTimer) clearTimeout(notifyTimer);
     unsubscribeStore();
@@ -684,5 +734,6 @@ export function startHopkins(server: PluginServerContext, options: StartOptions 
     } catch (err) {
       log.error("final save failed", { error: errorText(err) });
     }
+    store.close();
   };
 }

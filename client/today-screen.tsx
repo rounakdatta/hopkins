@@ -11,7 +11,7 @@ import type { TodayItem, TodayView } from "../shared/model";
 import { actRpc, recapsRpc } from "../shared/rpc";
 import { latestToday, NoticedPrefetch, onToday, TodayFeed, useNoticedList, useTodayStatus } from "./live";
 import type { CheckinBrief } from "../shared/checkin";
-import { BasketDetails, MachineDetails, ReminderDetails, SeriesDetails, TaskDetails, type Act } from "./cards";
+import { BasketDetails, MachineDetails, ReminderDetails, SeriesDetails, TaskDetails, type Act, type OpenAgent } from "./cards";
 import { Record } from "./checkin";
 import { DayDesk, modeFor, type DeskMode } from "./desk";
 import { Button, Card, Fold, Rows, Section, Spinner, type } from "./kit";
@@ -119,7 +119,8 @@ export function TodayScreen(props: PluginScreenProps) {
   const nav = useRef({ navigation: props.navigation, host });
   nav.current = { navigation: props.navigation, host };
   const navigable = Boolean(props.navigation?.openAgent);
-  const openAgentStable = useCallback((agentId: string) => nav.current.navigation?.openAgent({ agentId, serverId: nav.current.host }), []);
+  // A run on another computer opens there: it is a conversation of that computer's Paseo.
+  const openAgentStable = useCallback((agentId: string, computer?: string) => nav.current.navigation?.openAgent({ agentId, serverId: computer ?? nav.current.host }), []);
   const lift = useRef(stage.api.lift);
   lift.current = stage.api.lift;
   const openDayStable = useCallback((date: string) => lift.current(`day:${date}`), []);
@@ -291,7 +292,7 @@ function liftTitle(key: string, desk: Desk): string {
 }
 
 /** What a picked-up card shows: found afresh in every view, so it stays live while you hold it. */
-function Lifted(props: { liftKey: string; view: TodayView; desk: Desk; colors: Colors; busy: string | null; act: Act; openAgent: ((agentId: string) => void) | null; onDone: () => void }) {
+function Lifted(props: { liftKey: string; view: TodayView; desk: Desk; colors: Colors; busy: string | null; act: Act; openAgent: OpenAgent; onDone: () => void }) {
   const { liftKey: key, view, desk, colors } = props;
   if (key.startsWith("day:")) {
     return <DayPileDetails date={key.slice(4)} today={view.date ?? ""} colors={colors} version={view.generatedAt} />;

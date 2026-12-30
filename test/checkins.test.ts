@@ -8,7 +8,7 @@ import { cueText } from "../server/prompts";
 import { Scheduler } from "../server/scheduler";
 import { buildToday } from "../server/today";
 import { createTools } from "../server/tools";
-import { agentSource, FakeThread, instantSleep, setup } from "./helpers";
+import { agentSource, FakeThread, instantSleep, setup, soon } from "./helpers";
 
 const health = { running: true, lastTickAt: null, connected: true, problems: [] };
 const HOUR = 3_600_000;
@@ -139,6 +139,10 @@ describe("words for an answer", () => {
     expect(parseAnswer("mood", "honestly pretty low today")).toBe(30);
     expect(parseAnswer("mood", "7/10")).toBe(70);
     expect(parseAnswer("mood", "72")).toBe(72);
+  });
+
+  it("does not look for one in pages of text", () => {
+    for (const kind of ["yesno", "mood"] as const) for (const text of [`${"!".repeat(50_000)}a`, `x${" ".repeat(50_000)}y`]) expect(soon(() => parseAnswer(kind, text))).toBeNull();
   });
 });
 

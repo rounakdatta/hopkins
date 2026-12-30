@@ -1,11 +1,12 @@
 // Opens hopkins in the preview daemon's web UI and saves a screenshot (and the page's text).
 //
-//   node scripts/preview/shoot.mjs <name> <width> <height> <today|review|open|thread> <light|dark>
+//   node scripts/preview/shoot.mjs <name> <width> <height> <today|review|open|thread|settings> <light|dark>
 //
 // PLAYWRIGHT_CORE: a directory whose node_modules has playwright-core (default: this repo).
 // CHROME: a Chrome/Chromium binary (default: google-chrome on PATH).
 // CLIP="x,y,w,h": save only that region.
-// SCROLL=<px>: scroll down that far first. OPEN="Week|Runs": the labels to tap, in order (mode open).
+// SCROLL=<px>: scroll down that far first. OPEN="Week|Runs": the labels to tap, in order (mode open), or
+// the section of the settings to bring into view (mode settings).
 
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -48,6 +49,14 @@ const visible = async (locator) => {
   for (let i = 0; i < (await locator.count()); i++) if (await locator.nth(i).isVisible()) return locator.nth(i);
   return null;
 };
+// Paseo 0.22 asks once in every new browser whether a plugin may run in it. This one is new each time,
+// and the plugins are the ones being previewed on a throwaway Paseo.
+for (let i = 0; i < 4; i++) {
+  const allow = await visible(page.getByTestId("plugin-execution-approval-allow"));
+  if (!allow) break;
+  await allow.click();
+  await page.waitForTimeout(2500);
+}
 const openSidebar = async () => {
   if (phone) {
     await page.mouse.click(34, 35); // the menu button, top left
@@ -64,11 +73,28 @@ if (mode === "thread") {
   if (target) await target.click();
   else problems.push("could not find the hopkins conversation in the sidebar");
   await page.waitForTimeout(5000);
+} else if (mode === "settings") {
+  const id = fs.readFileSync(path.join(dir, "home/server-id"), "utf8").trim();
+  await page.goto(`http://127.0.0.1:${port}/settings/hosts/${id}/plugins/hopkins/settings`, { waitUntil: "networkidle", timeout: 60_000 });
+  // The app starts anew at this address, and says "unavailable" until the plugin has loaded.
+  const section = page.getByText(process.env.OPEN ?? "More than one computer", { exact: true }).first();
+  const asked = Date.now();
+  try {
+    await section.waitFor({ timeout: 45_000 });
+    console.log(`the settings were there after ${((Date.now() - asked) / 1000).toFixed(1)}s`);
+    await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  } catch {
+    problems.push(`not there: ${process.env.OPEN ?? "More than one computer"}`);
+  }
+  await page.waitForTimeout(1500);
 } else {
-  let entry = await visible(page.getByText("hopkins", { exact: true }));
+  // Its own row, not the project of the same name that Paseo's start screen offers. (The row is a button
+  // laid over its words, so the words themselves cannot be clicked; an older Paseo has no name for it.)
+  const row = () => visible(page.getByTestId("plugin-sidebar-hopkins-today-today"));
+  let entry = await row();
   if (!entry) {
     await openSidebar();
-    entry = await visible(page.getByText("hopkins", { exact: true }));
+    entry = (await row()) ?? (await visible(page.getByText("hopkins", { exact: true })));
   }
   if (entry) await entry.click();
   else problems.push("could not find hopkins in the sidebar");

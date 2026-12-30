@@ -2,6 +2,7 @@
 // feeling?") and keeps every answer. Shared by the server and the app; no prompts, no secrets.
 
 import { z } from "zod";
+import { MAX_PHRASE } from "./time";
 
 export const AskKindSchema = z.enum(["yesno", "mood"]);
 export type AskKind = z.infer<typeof AskKindSchema>;
@@ -94,6 +95,7 @@ const NEGATED = /\b(?:not|never|hardly|n't)\s+(?:(?:very|so|that|too|really|feel
 
 /** Reads an answer given in words or numbers. Returns null when it cannot tell. */
 export function parseAnswer(kind: AskKind, raw: string | number): AnswerValue | null {
+  if (typeof raw === "string" && raw.length > MAX_PHRASE) return null;
   if (kind === "mood") {
     if (typeof raw === "number") return Number.isFinite(raw) ? clamp(raw) : null;
     const text = raw.trim().toLowerCase();

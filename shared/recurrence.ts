@@ -8,6 +8,7 @@ import {
   daysInMonth,
   formatClock,
   localDateOf,
+  MAX_PHRASE,
   parseLocalIso,
   weekdayOf,
   zonedToInstant,
@@ -54,8 +55,12 @@ function monthlyDate(year: number, month: number, rule: Repeat, anchor: LocalDat
   return { year, month, day: want === -1 ? last : Math.min(Math.max(1, want), last) };
 }
 
-/** Dates on which the rule fires, in order, starting near `from` (never before `anchor`). */
-function* candidateDates(anchor: LocalDate, rule: Repeat, from: LocalDate): Generator<LocalDate> {
+/**
+ * Dates on which the rule fires, in order, starting near `from` (never before `anchor`). Null is a month
+ * without such a day. It is told rather than passed over, because some rules never come round ("every 24
+ * months on the fifth Monday", begun in a February of an odd year) and whoever asks must be able to give up.
+ */
+function* candidateDates(anchor: LocalDate, rule: Repeat, from: LocalDate): Generator<LocalDate | null> {
   const interval = Math.max(1, Math.floor(rule.interval ?? 1));
   switch (rule.every) {
     case "day": {
@@ -81,7 +86,7 @@ function* candidateDates(anchor: LocalDate, rule: Repeat, from: LocalDate): Gene
       for (let m = Math.max(0, Math.floor(gapMonths / interval) - 1) * interval; ; m += interval) {
         const index = anchor.month - 1 + m;
         const d = monthlyDate(anchor.year + Math.floor(index / 12), (index % 12) + 1, rule, anchor);
-        if (d && compareDates(d, anchor) >= 0) yield d;
+        yield d && compareDates(d, anchor) >= 0 ? d : null;
       }
     }
     case "year": {
@@ -102,7 +107,7 @@ export interface Occurrence {
 /**
  * The first time the series fires strictly after `after`.
  * `anchor` is the first reminder's wall-clock time; it sets the time of day and the start date.
- * Returns null when the series has ended (`until`). `count` is enforced by the caller.
+ * Returns null when the series has ended (`until`), or never comes round. `count` is enforced by the caller.
  */
 export function nextOccurrence(anchor: LocalDateTime, rule: Repeat, after: number, tz: string): Occurrence | null {
   const until = rule.until ? parseLocalIso(rule.until) : null;
@@ -110,6 +115,7 @@ export function nextOccurrence(anchor: LocalDateTime, rule: Repeat, after: numbe
   let guard = 0;
   for (const d of candidateDates(anchor, rule, from)) {
     if (++guard > 10_000) return null;
+    if (!d) continue;
     if (until && compareDates(d, until) > 0) return null;
     const local: LocalDateTime = { ...d, hour: anchor.hour, minute: anchor.minute, second: anchor.second ?? 0 };
     const instant = zonedToInstant(local, tz);
@@ -219,6 +225,7 @@ function dayList(s: string): Weekday[] | null {
 }
 
 export function parseRepeat(input: string): Repeat | null {
+  if (input.length > MAX_PHRASE) return null;
   let s = input.toLowerCase().trim().replace(/\s+/g, " ").replace(/[.!]$/, "");
   s = s.replace(/^(repeat(ing)?|recurring)\s+/, "").replace(/\s+at\s+.*$/, "").trim();
   let m: RegExpExecArray | null;

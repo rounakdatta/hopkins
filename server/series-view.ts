@@ -3,6 +3,7 @@
 // line in the daily notes and in hopkins_task list. Built from the store alone, so every view
 // says the same thing in the same words.
 
+import { isAway, onComputer } from "../shared/computers";
 import type { Series, SeriesItem, Task } from "../shared/model";
 import { describeTaskRepeat, fewWords, joinList, nextTaskOccurrence, type RepeatWords, type TaskRepeat } from "../shared/series";
 
@@ -111,7 +112,8 @@ export function seriesItem(store: Store, s: Series, cfg: Config, now: number): S
     time: next !== null ? timeLabel(next, cfg.tz, cfg.clock) : null,
     next: next !== null ? whenText(next, cfg, now) : null,
     last,
-    running: running ? { taskId: running.id, since: timeLabel(running.startedAt ?? running.dueAt, cfg.tz, cfg.clock) } : null,
+    running: running ? { taskId: running.id, since: timeLabel(running.startedAt ?? running.dueAt, cfg.tz, cfg.clock), ...(isAway(running) ? { away: true } : {}) } : null,
+    ...(s.computer ? { computer: s.computer } : {}),
     runs: s.runs,
     quiet: Boolean(s.quiet),
     controls: controlsOfSeries(s, runs),
@@ -158,11 +160,13 @@ export function seriesLine(store: Store, s: Series, cfg: Config, now: number, qu
           ? `ended (${s.endedWhy ?? "done"})`
           : "cancelled";
   const last = item.running
-    ? `running since ${item.running.since}`
+    ? `running since ${item.running.since}${item.running.away ? ` (${s.computer!.name} is offline now)` : ""}`
     : item.last
       ? item.last.kind === "skip"
         ? `skipped ${item.last.when}: ${item.last.line}`
         : `last run ${item.last.when}: ${item.last.outcome}${item.last.line ? ` (${quote(item.last.line)})` : ""}`
       : "no runs yet";
-  return `- ${s.id} · ${quote(s.text)} · repeats ${words.full} · ${state} · ${last} · ${s.runs} ${s.runs === 1 ? "run" : "runs"}${s.quiet ? " · quiet when healthy" : ""}`;
+  // Its runs on schedule, which `count` counts. One started by hand is no such run: next to "last run 8pm: done", "0 runs" was a riddle.
+  const ran = s.runs === 0 ? "" : ` · ${s.runs} ${s.runs === 1 ? "run" : "runs"}`;
+  return `- ${s.id} · ${quote(s.text)}${onComputer(s)} · repeats ${words.full} · ${state} · ${last}${ran}${s.quiet ? " · quiet when healthy" : ""}`;
 }

@@ -13,6 +13,7 @@
 // last two minutes), anything hopkins did not start for that task (by Paseo's labels and hopkins's
 // own task store, never by a tab's name), and the hopkins conversation itself.
 
+import { computerKey } from "../shared/computers";
 import type { Delivery, RunRecord, Task } from "../shared/model";
 import { runTitle } from "../shared/runs";
 import type { Config } from "./config";
@@ -21,7 +22,7 @@ import type { Clock } from "./reminders";
 import type { Store } from "./store";
 import type { RunView } from "./task-port";
 import { TASK_LABEL } from "./task-port";
-import type { TaskPort } from "./tasks";
+import type { PortFor, TaskPort } from "./tasks";
 import { THREAD_LABEL } from "./thread-port";
 
 /** A tab in view (or seen this recently) is not closed: someone may be reading it. */
@@ -66,8 +67,28 @@ export function typedAt(task: Task, run: RunRecord, view: Pick<RunView, "lastUse
   return last > ownSentAt(task, run) + TYPED_SLACK_MS ? last : null;
 }
 
-/** What Claude Code injects into a run itself (a background job's notice, a reminder) and a stop's marker: nobody typed these. */
-const INJECTED = /<(system-reminder|task-notification)>[\s\S]*?<\/\1>|\[Request interrupted[^\]]*\]/g;
+/** What Claude Code injects into a run itself (a reminder, a background job's notice), as blocks between these tags. */
+const INJECTED = ["system-reminder", "task-notification"];
+
+/**
+ * What is left of a message without what Claude Code injected and without a stop's marker: nobody typed these.
+ * The blocks are cut out by hand: a pattern takes minutes on a text of openings that nothing closes.
+ */
+function typedPart(text: string): string {
+  for (const tag of INJECTED) {
+    let out = "";
+    let at = 0;
+    for (;;) {
+      const open = text.indexOf(`<${tag}>`, at);
+      const close = open === -1 ? -1 : text.indexOf(`</${tag}>`, open);
+      if (close === -1) break;
+      out += text.slice(at, open);
+      at = close + tag.length + 3;
+    }
+    text = out + text.slice(at);
+  }
+  return text.replace(/\[Request interrupted[^\]]{0,200}\]/g, "").trim();
+}
 
 /**
  * Whether hopkins wrote this message into the run, or nobody did. hopkins's own messages carry a
@@ -78,7 +99,7 @@ const INJECTED = /<(system-reminder|task-notification)>[\s\S]*?<\/\1>|\[Request 
  */
 export function hopkinsWrote(message: { id: string | null; text: string }): boolean {
   if (message.id?.startsWith("hopkins-")) return true;
-  const words = message.text.replace(INJECTED, "").trim();
+  const words = typedPart(message.text);
   if (!words) return true;
   if (/^(hopkins started this conversation |hopkins asked for this check\. )/.test(words)) return true;
   return !message.id && /^hopkins: /.test(words);
@@ -193,7 +214,8 @@ export class TabCloser {
 
   constructor(
     private readonly store: Store,
-    private readonly port: () => TaskPort | null,
+    /** The way to a task's computer, or null while it cannot be reached: its tabs are closed when it is back. */
+    private readonly port: PortFor,
     private readonly clock: Clock,
     private readonly config: () => Config,
     private readonly log: Logger,
@@ -233,10 +255,10 @@ export class TabCloser {
       return;
     }
     const since = this.store.closeRunsSince(now);
-    const port = this.port();
-    if (!port?.peek || !port.archive) return;
     if (now - this.startedAt < START_HOLD_MS) return;
     const deliveries = this.store.deliveries();
+    /** Computers that did not answer in this pass: the next one asks them again. */
+    const failing = new Set<string>();
     let closed = 0;
     for (const task of this.store.tasks()) {
       if (closed >= PER_PASS) break;
@@ -247,13 +269,15 @@ export class TabCloser {
       if (runs.length === 0) continue;
       const due = closeDueAt(task, deliveries, this.focus.get(task.id), graceMs);
       if (due === null || now < due) continue;
+      const port = this.port(task);
+      if (!port?.peek || !port.archive) continue;
       for (const run of runs) {
-        if (closed >= PER_PASS) break;
+        if (closed >= PER_PASS || failing.has(computerKey(task))) break;
         if (now - (this.lastLook.get(run.agentId) ?? 0) < LOOK_AGAIN_MS) continue;
         this.lastLook.set(run.agentId, now);
         const result = await this.decide(task.id, run.agentId, port);
         if (result === "closed") closed += 1;
-        if (result === "error") return;
+        if (result === "error") failing.add(computerKey(task));
       }
     }
   }

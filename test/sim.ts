@@ -10,12 +10,12 @@ import type { Prereqs } from "../server/prereqs";
 import { Retries } from "../server/retry";
 import type { HostProbe, RunSignals } from "../server/signals";
 import type { RunView } from "../server/task-port";
-import { TaskRunner, Tasks, type TaskPort, type TaskReporter } from "../server/tasks";
+import { TaskRunner, Tasks, type On, type PortFor, type TaskPort, type TaskReporter } from "../server/tasks";
 import { SeriesBook } from "../server/series";
 import { TabCloser } from "../server/tab-closer";
 import type { LastTurn } from "../server/transcript";
 import { buildToday } from "../server/today";
-import type { Source, Task } from "../shared/model";
+import type { Computer, Source, Task } from "../shared/model";
 import { idFactory, setup, tmpDir } from "./helpers";
 import { Reminders } from "../server/reminders";
 import { Store } from "../server/store";
@@ -78,6 +78,8 @@ export class SimAgent {
     readonly task: string,
     public script: Step[],
     readonly createdAt: number,
+    /** The computer it is on ("" for hopkins's own). */
+    readonly computer = "",
   ) {
     this.lastWrite = createdAt;
   }
@@ -115,12 +117,18 @@ export class Sim {
   readonly told: Task[] = [];
   readonly notes: string[] = [];
   /** Every agent created, in order: the evidence for "never two at once". */
-  readonly created: { agentId: string; task: string; at: number }[] = [];
+  readonly created: { agentId: string; task: string; at: number; computer: string }[] = [];
   /** The most agents of one task in a turn (or with background work) at the same moment. */
   maxAliveSameTask = 0;
   maxHeavyAlive = 0;
   connected = true;
+  /** Other computers that cannot be reached now, by id, since when. */
+  readonly offline = new Map<string, number>();
+  /** Files are read on hopkins's own computer only: every attempt to read another's is counted. */
+  readElsewhere = 0;
   signedIn = true;
+  /** Other computers where the provider's sign-in has expired. */
+  readonly signedOut = new Set<string>();
   /** Paseo 0.16.1 after a crash: the first send reopens the session, delivers, then reports "has no pending run". */
   sendFailsAfterCrash = false;
   load: number;
@@ -157,13 +165,14 @@ export class Sim {
       },
       note: (text) => void this.notes.push(text),
     };
-    const runner = new TaskRunner(this.env.store, tasks, () => (this.connected ? this.port : null), reporter, this.env.clock, this.env.config, silentLogger);
+    const runner = new TaskRunner(this.env.store, tasks, this.portFor, reporter, this.env.clock, this.env.config, silentLogger);
     runner.retries = new Retries(null, this.env.reminders, this.env.clock, this.env.config, silentLogger);
     runner.signals = this.signals;
     runner.sendSettleMs = 0;
     runner.host = { cores: () => this.options.cores ?? 6, load: () => this.load, freeMemoryPercent: () => this.freeMemory } satisfies HostProbe;
     runner.prereqs = { check: async (name: string) => ({ ok: this.ready.has(name), step: `${name} is not ready: fix it.` }) } satisfies Prereqs;
-    const closer = new TabCloser(this.env.store, () => (this.connected ? this.port : null), this.env.clock, this.env.config, silentLogger, (id) => runner.wasAtWork(id));
+    runner.absence = (id) => (this.offline.has(id) ? { since: this.offline.get(id)!, gone: false } : null);
+    const closer = new TabCloser(this.env.store, this.portFor, this.env.clock, this.env.config, silentLogger, (id) => runner.wasAtWork(id));
     runner.series = book;
     return [tasks, runner, closer, book];
   }
@@ -185,6 +194,7 @@ export class Sim {
     [this.tasks, this.runner, this.closer, this.book] = this.wire();
     this.pluginRestarts += 1;
     if (this.connected) this.runner.recover();
+    for (const id of new Set([...this.agents.values()].map((a) => a.computer))) if (id && !this.offline.has(id)) this.runner.recover({ computer: { id, name: "" } });
   }
 
   get now(): number {
@@ -212,23 +222,75 @@ export class Sim {
 
   // --- the simulated Paseo -------------------------------------------------------------------
 
-  readonly port: TaskPort = {
+  /** Another computer connected to this Paseo, to set a task on (its folder is never looked at here). */
+  static computer(name: string): Computer {
+    return { id: `srv_${name}`, name };
+  }
+
+  /** Where a task set on it runs: what the tool passes on after it found the folder there. */
+  static on(name: string): { place: { computer: Computer; cwd: string } } {
+    return { place: { computer: Sim.computer(name), cwd: `/home/${name}/work` } };
+  }
+
+  /** The way to the computer a task runs on, as the app has it: null while that one cannot be reached. */
+  readonly portFor: PortFor = (on: On) => (this.reachable(on.computer?.id ?? "") ? this.portOf(on.computer?.id ?? "") : null);
+
+  private reachable(computer: string): boolean {
+    return this.connected && !this.offline.has(computer);
+  }
+
+  private readonly ports = new Map<string, TaskPort>();
+  portOf(computer: string): TaskPort {
+    if (!this.ports.has(computer)) this.ports.set(computer, this.portTo(computer));
+    return this.ports.get(computer)!;
+  }
+
+  /** A computer goes offline: what waits on it is cut off, while the runs on it go on. */
+  goesOffline(name: string): void {
+    const { id } = Sim.computer(name);
+    this.offline.set(id, this.now);
+    for (const a of this.agents.values()) if (a.computer === id) for (const w of a.waiters.splice(0)) w.reject(new Error("connection lost"));
+  }
+
+  /** It is back: hopkins looks at what went on there meanwhile, as the app does. */
+  isBack(name: string): void {
+    const computer = Sim.computer(name);
+    this.offline.delete(computer.id);
+    this.runner.recover({ computer });
+  }
+
+  /** The Paseo on another computer restarts while hopkins goes on: every turn there dies with it. */
+  restartsThere(name: string): void {
+    const { id } = Sim.computer(name);
+    for (const a of this.agents.values()) if (a.computer === id) this.killTurn(a);
+  }
+
+  /** The Paseo of hopkins's own computer. */
+  get port(): TaskPort {
+    return this.portOf("");
+  }
+
+  private portTo(computer: string): TaskPort {
+    // A computer knows only its own conversations.
+    const at = { get: (id: string) => (this.agents.get(id)?.computer === computer ? this.agents.get(id) : undefined) };
+    const port: TaskPort = {
     run: async (task, prompt, _cfg, created, timeoutMs) => {
+      if (!this.reachable(computer)) throw new Error("not connected");
       const n = this.runsByTask.get(task.text) ?? 0;
       this.runsByTask.set(task.text, n + 1);
       const scripts = this.options.scripts[task.text] ?? [[{ work: 60_000, every: 30_000 }, { report: "done", text: "Done." }]];
       const script = scripts[Math.min(n, scripts.length - 1)]!;
-      const agent = new SimAgent(`agent-${++this.seq}`, task.text, structuredClone(script), this.now);
+      const agent = new SimAgent(`agent-${++this.seq}`, task.text, structuredClone(script), this.now, computer);
       agent.labels = { "hopkins.role": "task", "hopkins.task": task.id };
       this.agents.set(agent.id, agent);
-      this.created.push({ agentId: agent.id, task: task.text, at: this.now });
+      this.created.push({ agentId: agent.id, task: task.text, at: this.now, computer });
       created(agent.id);
       this.startTurn(agent, prompt);
-      return this.port.waitForFinish(agent.id, timeoutMs);
+      return port.waitForFinish(agent.id, timeoutMs);
     },
     waitForFinish: (agentId, timeoutMs) => {
-      if (!this.connected) return Promise.reject(new Error("not connected"));
-      const agent = this.agents.get(agentId);
+      if (!this.reachable(computer)) return Promise.reject(new Error("not connected"));
+      const agent = at.get(agentId);
       if (!agent) return Promise.resolve({ status: "error", lastMessage: null, error: "Agent not found" });
       // Not loaded since a restart: no words to give.
       if (!agent.loaded) return Promise.resolve({ status: "idle", lastMessage: null });
@@ -236,8 +298,8 @@ export class Sim {
       return new Promise((resolve, reject) => agent.waiters.push({ resolve, reject, deadline: this.now + timeoutMs }));
     },
     observe: async (agentId) => {
-      if (!this.connected) throw new Error("not connected");
-      const a = this.agents.get(agentId);
+      if (!this.reachable(computer)) throw new Error("not connected");
+      const a = at.get(agentId);
       if (!a) return null;
       const view: RunView = {
         status: a.loaded ? (a.inTurn ? "running" : a.last.status === "error" ? "error" : "idle") : a.stored,
@@ -257,13 +319,14 @@ export class Sim {
       return view;
     },
     peek: async (agentId) => {
-      const view = await this.port.observe!(agentId);
+      const view = await port.observe!(agentId);
       if (view) delete view.lastEventAt;
       this.peeks += 1;
       return view;
     },
     userMessages: async (agentId, since) => {
-      const a = this.agents.get(agentId);
+      if (!this.reachable(computer)) throw new Error("not connected");
+      const a = at.get(agentId);
       if (!a) throw new Error(`Agent not found: ${agentId}`);
       // In Paseo this loads a run that is not loaded (its process starts): counted, so tests can say it never happens.
       if (!a.loaded) this.timelineLoads += 1;
@@ -280,9 +343,16 @@ export class Sim {
       return { messages, complete: false };
     },
     childrenAtWork: async (agentId) => this.children.get(agentId) ?? 0,
+    lastTurn: async (agentId) => {
+      if (!this.reachable(computer)) throw new Error("not connected");
+      const a = at.get(agentId);
+      if (!a) throw new Error(`Agent not found: ${agentId}`);
+      // Paseo's own record of it says how the last turn ended (reading it loads the run).
+      return a.lastTurn;
+    },
     send: async (agentId, text, messageId, interrupt) => {
-      if (!this.connected) throw new Error("not connected");
-      const a = this.agents.get(agentId);
+      if (!this.reachable(computer)) throw new Error("not connected");
+      const a = at.get(agentId);
       if (!a) throw new Error(`Agent not found: ${agentId}`);
       if (a.messageIds.has(messageId)) return; // exactly once
       a.messageIds.add(messageId);
@@ -312,14 +382,16 @@ export class Sim {
       if (crashed && this.sendFailsAfterCrash) throw new Error(`Agent ${agentId} has no pending run`);
     },
     stop: async (agentId) => {
-      const a = this.agents.get(agentId);
+      if (!this.reachable(computer)) throw new Error("not connected");
+      const a = at.get(agentId);
       if (!a) return false;
       a.background = 0;
       if (a.inTurn) this.endTurn(a, { status: "idle", lastMessage: "(stopped)" }, { ended: "interrupted", text: null, at: this.now }, true);
       return true;
     },
     archive: async (agentId) => {
-      const a = this.agents.get(agentId);
+      if (!this.reachable(computer)) throw new Error("not connected");
+      const a = at.get(agentId);
       if (!a) throw new Error(`Agent not found: ${agentId}`);
       // As Paseo: archiving a run at work stops it first.
       if (a.inTurn) this.endTurn(a, { status: "idle", lastMessage: "(stopped)" }, { ended: "interrupted", text: null, at: this.now }, true);
@@ -327,12 +399,21 @@ export class Sim {
       a.archives += 1;
       a.loaded = false;
     },
-    signedIn: async () => this.signedIn,
-  };
+    signedIn: async () => (computer ? !this.signedOut.has(computer) : this.signedIn),
+    };
+    return port;
+  }
+
+  /** hopkins reads files on its own computer only. */
+  private readHere(view: RunView): SimAgent | undefined {
+    const a = this.agents.get(view.sessionId ?? "");
+    if (a?.computer) this.readElsewhere += 1;
+    return a;
+  }
 
   readonly signals: RunSignals = {
-    lastWrite: (view) => this.agents.get(view.sessionId ?? "")?.lastWrite ?? null,
-    lastTurn: (view) => this.agents.get(view.sessionId ?? "")?.lastTurn ?? null,
+    lastWrite: (view) => this.readHere(view)?.lastWrite ?? null,
+    lastTurn: (view) => this.readHere(view)?.lastTurn ?? null,
     transcriptPath: (view) => (view.sessionId ? `/sim/transcripts/${view.sessionId}.jsonl` : null),
     progress: (task) => {
       if (!task.supervise?.progressFile) return null;
@@ -372,11 +453,19 @@ export class Sim {
     a.lastTurn = turn;
     a.lastWrite = this.now;
     for (const w of a.waiters.splice(0)) w.resolve(result);
-    if (this.connected && this.runner.isTaskAgent(a.id)) this.runner.onTurnFinished(a.id, canceled);
+    const on = this.heard(a);
+    if (on && this.runner.isTaskAgent(a.id, on)) this.runner.onTurnFinished(a.id, canceled);
   }
 
   private hookTurnStart(a: SimAgent): void {
-    if (this.connected && this.runner.isTaskAgent(a.id)) this.runner.onResumed(a.id);
+    const on = this.heard(a);
+    if (on && this.runner.isTaskAgent(a.id, on)) this.runner.onResumed(a.id);
+  }
+
+  /** Where a turn's news comes from: Paseo's hooks here, a followed conversation there; null when it cannot reach hopkins. */
+  private heard(a: SimAgent): On | null {
+    if (!this.reachable(a.computer)) return null;
+    return a.computer ? { computer: { id: a.computer, name: "" } } : {};
   }
 
   /** Runs an agent's script for `dt` ms of its turn. */
@@ -427,7 +516,7 @@ export class Sim {
         continue;
       }
       if ("signin" in s) {
-        if (!this.signedIn) {
+        if (a.computer ? this.signedOut.has(a.computer) : !this.signedIn) {
           a.pc -= 1;
           const e = "Failed to authenticate: OAuth session expired and could not be refreshed";
           return this.endTurn(a, { status: "error", lastMessage: null, error: e }, { ended: "error", text: e, at: this.now });
@@ -476,23 +565,30 @@ export class Sim {
   /** The daemon restarts: every turn dies with it, waits fail, and no agent is loaded until something is sent to it. */
   restartDaemon(): void {
     this.connected = false;
+    // Runs on other computers go on; only what hopkins waited on there is cut off with its connection.
     for (const a of this.agents.values()) {
-      for (const w of a.waiters.splice(0)) w.reject(new Error("connection lost"));
-      if (a.inTurn) {
-        a.inTurn = false;
-        a.turnStartedAt = null;
-        a.lastTurn = { ended: "mid-turn", text: null, at: this.now };
-        // Its stored status still says running: what an unloaded agent reports after a crash.
-        a.stored = "running";
-      }
-      a.background = 0;
-      a.loaded = false;
+      if (a.computer) for (const w of a.waiters.splice(0)) w.reject(new Error("connection lost"));
+      else this.killTurn(a);
     }
+  }
+
+  private killTurn(a: SimAgent): void {
+    for (const w of a.waiters.splice(0)) w.reject(new Error("connection lost"));
+    if (a.inTurn) {
+      a.inTurn = false;
+      a.turnStartedAt = null;
+      a.lastTurn = { ended: "mid-turn", text: null, at: this.now };
+      // Its stored status still says running: what an unloaded agent reports after a crash.
+      a.stored = "running";
+    }
+    a.background = 0;
+    a.loaded = false;
   }
 
   reconnect(): void {
     this.connected = true;
     this.runner.recover();
+    for (const id of new Set([...this.agents.values()].map((a) => a.computer))) if (id && !this.offline.has(id)) this.runner.recover({ computer: { id, name: "" } });
   }
 
   /** Lets every pending promise in the runner settle. */

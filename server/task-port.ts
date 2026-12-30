@@ -13,16 +13,19 @@
 
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { computerKey } from "../shared/computers";
 import type { Task } from "../shared/model";
 import { runTitle } from "../shared/runs";
 import { timeLabel } from "../shared/time";
 import type { Config } from "./config";
+import { errorText } from "./log";
 import type { FinishResult } from "./delivery";
 import { every } from "./paseo-pages";
-import type { PaseoApi, PaseoLink } from "./paseo-link";
+import type { DaemonLike, PaseoApi, RemoteDaemon } from "./paseo-link";
 import type { RunMessages } from "./tab-closer";
 import type { TaskPort } from "./tasks";
 import { THREAD_LABEL, withTimeout } from "./thread-port";
+import type { LastTurn } from "./transcript";
 
 export const TASK_LABEL = "hopkins.task";
 
@@ -55,7 +58,8 @@ function oneAtATime<T>(folder: string, work: () => Promise<T>): Promise<T> {
 }
 
 export class PaseoTaskPort implements TaskPort {
-  constructor(private readonly link: PaseoLink) {}
+  /** hopkins's connection to the computer the runs are on: its own one's, or the way to another (computers.ts). */
+  constructor(private readonly link: { api: PaseoApi | null; daemon: DaemonLike | null }) {}
 
   private api() {
     const api = this.link.api;
@@ -68,7 +72,9 @@ export class PaseoTaskPort implements TaskPort {
     // A reminder's daily check is hopkins's own read-only look, told only through the reminder:
     // it stays out of sight (no tab, no notification).
     const background = task.kind === "check";
-    const handle = await oneAtATime(path.resolve(task.cwd), () => this.createIn(task, cfg, background, api));
+    // Set while its computer was offline: where "~" is there is found out now.
+    if (task.computer && fromHome(task.cwd)) task = { ...task, cwd: await folderOn(this.link.daemon as Folders, task.cwd, task.computer.name) };
+    const handle = await oneAtATime(`${computerKey(task)}:${path.resolve(task.cwd)}`, () => this.createIn(task, cfg, background, api));
     created(handle.id);
     const result = await withTimeout(handle.run(prompt, { timeoutMs }), timeoutMs + 60_000, "waiting for the task");
     return { status: result.status, lastMessage: result.lastMessage, ...(result.error ? { error: result.error } : {}), ...costOf(handle) };
@@ -171,6 +177,15 @@ export class PaseoTaskPort implements TaskPort {
     return { messages, complete: false };
   }
 
+  /**
+   * How its last turn ended, as Paseo recorded the conversation: for a run whose own transcript cannot
+   * be read from here (it is on another computer, or its provider keeps none). It loads the run.
+   */
+  async lastTurn(agentId: string): Promise<LastTurn> {
+    const got = (await withTimeout(this.api().agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 60 } as never), 20_000, "reading how a run ended")) as { entries?: TimelineEntry[] };
+    return lastTurnOf(got.entries ?? []);
+  }
+
   /** Its own child agents (made with Paseo's create_agent) at work now: archiving the run archives them too. */
   async childrenAtWork(agentId: string): Promise<number> {
     const listed = (await withTimeout(
@@ -221,6 +236,78 @@ export class PaseoTaskPort implements TaskPort {
     if (entry.status === "available") return true;
     return /expired|rejected|auth|sign|log ?in|401|403/i.test(entry.error ?? "") ? false : null;
   }
+}
+
+/** What says what is on another computer's disk. */
+type Folders = Pick<RemoteDaemon, "listDirectory" | "getDirectorySuggestions">;
+
+const fromHome = (folder: string) => folder === "~" || folder.startsWith("~/");
+
+/** A path without the slashes at its end; the first character always stays. By hand: a pattern for it takes minutes on a path of slashes. */
+function withoutEndSlashes(path: string): string {
+  let end = path.length;
+  while (end > 1 && (path[end - 1] === "/" || path[end - 1] === "\\")) end--;
+  return path.slice(0, end);
+}
+
+/**
+ * A folder on another computer as a whole path: "~" is that computer's own home, which need not be
+ * called what this one's is. Throws, in words for the user, when it is not there.
+ */
+export async function folderOn(daemon: Folders, asked: string, computer: string): Promise<string> {
+  let folder = withoutEndSlashes(asked.trim());
+  if (!/^(~($|\/)|\/|[a-z]:[/\\])/i.test(folder)) throw new Error(`pass the folder on ${computer} as a whole path, or one that begins with ~/`);
+  if (fromHome(folder)) {
+    const home = await homeOn(daemon);
+    if (!home) throw new Error(`could not tell where the home folder is on ${computer}: pass the folder as a whole path`);
+    folder = `${home}${folder.slice(1)}`;
+  }
+  try {
+    await daemon.listDirectory?.(folder, ".");
+  } catch (err) {
+    const why = errorText(err);
+    throw new Error(/ENOENT|not a directory/i.test(why) ? `the folder ${folder} does not exist on ${computer}` : `could not look at the folder ${folder} on ${computer}: ${why.slice(0, 160)}`);
+  }
+  return folder;
+}
+
+/** That computer's home folder: Paseo's folder search names what is in it by whole paths. */
+async function homeOn(daemon: Folders): Promise<string | null> {
+  const found = await daemon.getDirectorySuggestions?.({ query: "~/", includeDirectories: true, limit: 1 });
+  const inside = withoutEndSlashes(found?.directories?.[0] ?? "");
+  const cut = Math.max(inside.lastIndexOf("/"), inside.lastIndexOf("\\"));
+  return cut > 0 ? inside.slice(0, cut) : null;
+}
+
+interface TimelineEntry {
+  item?: { type?: string; text?: string; message?: string; status?: string; messageId?: string };
+  timestamp?: string;
+}
+
+/** How a conversation's last turn stands, from its latest entries (the same reading as transcript.ts makes of a session file). */
+export function lastTurnOf(entries: readonly TimelineEntry[]): LastTurn {
+  let reply: string | null = null;
+  let replyId: string | undefined;
+  let at: number | null = null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i]!.item;
+    const when = time(entries[i]!.timestamp);
+    // Beside the conversation: a list it keeps, a notice, a compaction, a plugin's card.
+    if (!item || item.type === "todo" || item.type === "notification" || item.type === "compaction" || item.type === "plugin" || item.type === "provider_switch") continue;
+    if (item.type === "assistant_message") {
+      // A reply can come in several entries: the pieces of one message as they were written, or messages in a row.
+      reply = reply === null ? (item.text ?? "") : `${item.text ?? ""}${item.messageId && item.messageId === replyId ? "" : "\n"}${reply}`;
+      replyId = item.messageId;
+      at ??= when;
+      continue;
+    }
+    if (reply !== null) break;
+    if (item.type === "error") return { ended: "error", text: item.message ?? item.text ?? null, at: when };
+    if (item.status === "canceled" || (item.type === "user_message" && /\[Request interrupted by user/i.test(item.text ?? ""))) return { ended: "interrupted", text: null, at: when };
+    // A tool call, a thought or an unanswered message is the last thing: the reply was still to come.
+    return { ended: "mid-turn", text: null, at: when };
+  }
+  return reply?.trim() ? { ended: "reply", text: reply.trim(), at } : { ended: "unknown", text: null, at };
 }
 
 const time = (s: string | null | undefined) => (s ? Date.parse(s) || null : null);

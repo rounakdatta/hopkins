@@ -4,14 +4,17 @@ import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsInput, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { BILL_CALL_DAYS, BILL_STATUSES, billStatusesText, daysBeforeDue, hopkinsSettings, parseBillStatuses, parseCallDays, type HopkinsSettings } from "../shared/settings";
 import { Spinner, type } from "./kit";
+import { usePlace, type Place } from "./place";
 import { space } from "./theme";
+import { chatsOnHint, useAnotherHint } from "./words";
 
 const REPING = ["15", "30", "60", "120"] as const;
 const IMPORTANT_FROM = [3, 2, 1, 0];
 
 /** Settings → Plugins → hopkins. Text fields save shortly after you stop typing. */
-export function SettingsScreen(props: PluginSurfaceProps) {
+export function SettingsScreen(props: PluginSurfaceProps & { place: Place }) {
   const settings = useSettings(hopkinsSettings);
+  const place = usePlace(props.place);
   const colors = props.theme.colors;
   const pending = useRef<Partial<HopkinsSettings>>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -56,9 +59,40 @@ export function SettingsScreen(props: PluginSurfaceProps) {
     }, 700);
   };
 
+  // Whose chats use this hopkins, or that this computer's use another one's.
+  const computers = (
+    <SettingsSection title="More than one computer">
+      {(values.useAnother ? [] : (place?.computers ?? [])).map((c) => (
+        <SettingsSwitch
+          key={c.id}
+          label={`Chats on ${c.name}`}
+          hint={chatsOnHint(c)}
+          value={c.served}
+          onValueChange={(on) => {
+            // Named by hand it may be there by its name; from here it goes by its id, which stays when the name changes.
+            const others = values.chatsFrom.filter((x) => x !== c.id && x.trim().toLowerCase() !== c.name.toLowerCase());
+            saveNow({ chatsFrom: on ? [...others, c.id] : others });
+          }}
+        />
+      ))}
+      <SettingsSwitch label="Use the hopkins on another computer" hint={useAnotherHint(values.useAnother, place)} value={values.useAnother} onValueChange={(useAnother) => saveNow({ useAnother })} />
+    </SettingsSection>
+  );
+  const notSaved = settings.saveError ? <Text style={{ color: colors.statusDanger }}>Not saved: {settings.saveError}</Text> : null;
+
+  // Nothing else applies here while another hopkins does the work.
+  if (values.useAnother) {
+    return (
+      <ScrollView contentContainerStyle={{ padding: space.l, gap: space.xl }}>
+        {notSaved}
+        {computers}
+      </ScrollView>
+    );
+  }
+
   return (
     <ScrollView contentContainerStyle={{ padding: space.l, gap: space.xl }}>
-      {settings.saveError ? <Text style={{ color: colors.statusDanger }}>Not saved: {settings.saveError}</Text> : null}
+      {notSaved}
 
       <SettingsSection title="Time">
         <SettingsInput
@@ -224,6 +258,8 @@ export function SettingsScreen(props: PluginSurfaceProps) {
           onChangeText={(threadModel) => saveSoon({ threadModel: threadModel.trim() })}
         />
       </SettingsSection>
+
+      {computers}
 
       <View style={{ height: space.xl }} />
     </ScrollView>

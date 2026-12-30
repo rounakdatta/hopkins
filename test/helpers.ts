@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { expect } from "vitest";
 import { billRulesOf, type Config } from "../server/config";
 import type { FinishResult, ThreadPort, ThreadStatus } from "../server/delivery";
 import { silentLogger } from "../server/log";
@@ -34,6 +35,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     evening: { hour: 19, minute: 0 },
     clock: "12h",
     repingMs: 30 * 60_000,
+    chatsFrom: [],
     threadModel: "claude/claude-sonnet-5-5",
     threadMode: "bypassPermissions",
     threadCwd: "/tmp/hopkins-thread",
@@ -92,6 +94,14 @@ export function setup(startIso = "2026-11-17T10:12:00Z", configOverrides: Partia
       config = { ...config, ...c };
     },
   };
+}
+
+/** What it gives, and proof that it took no more than a moment: a pattern can take minutes to say no to a long text. */
+export function soon<T>(what: () => T): T {
+  const began = performance.now();
+  const result = what();
+  expect(performance.now() - began).toBeLessThan(1_000);
+  return result;
 }
 
 /** Deterministic ids: r_000001, d_000001, … */

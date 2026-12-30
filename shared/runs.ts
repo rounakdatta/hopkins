@@ -4,7 +4,7 @@
 // app lists every run in one place.
 
 import { z } from "zod";
-import { ScopeSchema, TaskStateSchema } from "./model";
+import { ComputerSchema, ScopeSchema, TaskStateSchema } from "./model";
 
 /** Long enough to say which task it is in a search result; a sidebar row shortens it further itself. */
 export const RUN_TITLE_MAX = 72;
@@ -54,6 +54,10 @@ export const RunSchema = z.object({
   liveState: z.string().nullable().optional(),
   /** A recurring task: all its runs are this one entry (the one that matters most now on its face). */
   series: z.object({ id: z.string(), repeat: z.string(), runs: z.number() }).optional(),
+  /** The computer it is on, when that is another one connected to this Paseo (absent: hopkins's own). */
+  computer: ComputerSchema.optional(),
+  /** It did not start at its time: whose absence that was, when not hopkins's own ("heron"). */
+  absent: z.string().optional(),
   /** Its other runs, newest first: each opens from here. */
   earlier: z.array(z.object({ id: z.string(), agentId: z.string(), when: z.string(), state: TaskStateSchema, report: z.string().nullable() })).optional(),
 });
@@ -96,7 +100,7 @@ export function filterRuns(runs: readonly Run[], query: string): Run[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [...runs];
   return runs.filter((r) => {
-    const hay = `${r.title} ${r.report ?? ""} ${(r.earlier ?? []).map((e) => e.report ?? "").join(" ")}`.toLowerCase();
+    const hay = `${r.title} ${r.computer?.name ?? ""} ${r.report ?? ""} ${(r.earlier ?? []).map((e) => e.report ?? "").join(" ")}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }
@@ -110,7 +114,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
  * stalled: then "working" would overstate it, and "under way" is what is true of all of them.
  */
 export function allAtWork(working: readonly Run[]): boolean {
-  return working.every((r) => r.state === "running" && r.liveState !== "stalled");
+  return working.every((r) => r.state === "running" && r.liveState !== "stalled" && r.liveState !== "away");
 }
 
 /** One sentence that answers "does a run need me?", from the same groups the screen shows. */
@@ -141,11 +145,11 @@ function stateLine(run: Run): { text: string | null; tone: "muted" | "warning" }
   if (run.state === "needs-you") return { text: run.live && (run.liveState === "paused" || run.liveState === "permission") ? run.live : run.unreported ? "It stopped without saying how it went." : run.report, tone: "muted" };
   if (run.state === "scheduled" && run.live) return { text: run.live, tone: "muted" };
   // At work: how it is doing; quiet or stalled says so first, and a stall is worth a look.
-  if (run.state === "running") return { text: run.live ? `${run.liveState === "stalled" ? "Stalled · " : run.liveState === "quiet" ? "Quiet · " : ""}${run.live}` : null, tone: run.liveState === "stalled" ? "warning" : "muted" };
+  if (run.state === "running") return run.liveState === "away" ? { text: run.live ?? null, tone: "muted" } : { text: run.live ? `${run.liveState === "stalled" ? "Stalled · " : run.liveState === "quiet" ? "Quiet · " : ""}${run.live}` : null, tone: run.liveState === "stalled" ? "warning" : "muted" };
   // Done is how most runs end, so it says nothing extra; the ones that didn't work say so.
   if (run.state === "failed") return { text: `Didn't work${run.report ? `: ${run.report}` : "."}`, tone: "warning" };
   if (run.state === "cancelled") return { text: `Cancelled${run.report ? `: ${run.report}` : "."}`, tone: "muted" };
-  if (run.state === "missed") return { text: "Didn't start: hopkins was offline at the time.", tone: "muted" };
+  if (run.state === "missed") return { text: `Didn't start: ${run.absent ?? "hopkins"} was offline at the time.`, tone: "muted" };
   return { text: run.report, tone: "muted" };
 }
 
